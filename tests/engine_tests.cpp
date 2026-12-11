@@ -205,7 +205,7 @@ void run(const std::string& package_root) {
     // state, as in the Python decoder, instead of restoring it between steps.
     const auto clean = slot->self_kv.snapshot_batch_slice(0, 0, slot->history_seqlen());
     auto reference_cache = phono::context::make_zero_persistent_tensor(
-        {cfg.pre_model.mhsa_layers, 2, core.beam_size, cfg.pre_model.max_seqlen,
+        {cfg.pre_model.self_kv_slots(), 2, core.beam_size, cfg.pre_model.max_seqlen,
          cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
     for (int b = 0; b < core.beam_size; ++b)
         reference_cache.restore_batch_slice(b, 0, slot->history_seqlen(), clean);

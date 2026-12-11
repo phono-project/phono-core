@@ -39,5 +39,5 @@ prepare-executorch:
   git submodule update --init --recursive --depth 1 {{EXECUTORCH_SUBS}}
 
 prepare-models:
-  hf download afirelily/phonop2c_v2_2_base_w4a8_model --local-dir cache/models/w4a8
-  hf download afirelily/phonop2c_v2_2_base_w8a8_model --local-dir cache/models/w8a8
+  hf download {{quote(env("PHONO_W4A8_MODEL"))}} --local-dir cache/models/w4a8
+  hf download {{quote(env("PHONO_W8A8_MODEL"))}} --local-dir cache/models/w8a8

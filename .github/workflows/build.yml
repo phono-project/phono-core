@@ -29,6 +29,9 @@ jobs:
           target: win-64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
+    env:
+      PHONO_W4A8_MODEL: ${{ vars.PHONO_W4A8_MODEL }}
+      PHONO_W8A8_MODEL: ${{ vars.PHONO_W8A8_MODEL }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -58,15 +61,20 @@ jobs:
         run: pixi run --locked build
       - name: install
         run: pixi run --locked install
-      - uses: actions/cache@v6
-        id: models_cache
-        with:
-          path: cache/models
-          key: ${{ runner.os }}-models-${{ hashFiles('justfile') }}
+      - name: test without model fixtures
+        if: github.event_name != 'release' && (env.PHONO_W4A8_MODEL == '' || env.PHONO_W8A8_MODEL == '')
+        run: pixi run --locked test
+      - name: require model fixtures for release
+        if: github.event_name == 'release' && (env.PHONO_W4A8_MODEL == '' || env.PHONO_W8A8_MODEL == '')
+        shell: bash
+        run: |
+          echo "Set PHONO_W4A8_MODEL and PHONO_W8A8_MODEL to compatible model repositories."
+          exit 1
       - name: prepare models
-        if: steps.models_cache.outputs.cache-hit != 'true'
-        run: pixi run prepare-models
+        if: env.PHONO_W4A8_MODEL != '' && env.PHONO_W8A8_MODEL != ''
+        run: pixi run --locked prepare-models
       - name: test models
+        if: env.PHONO_W4A8_MODEL != '' && env.PHONO_W8A8_MODEL != ''
         env:
           PHONO_REQUIRE_TEST_MODEL: "1"
         shell: bash

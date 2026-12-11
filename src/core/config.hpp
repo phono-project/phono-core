@@ -81,7 +81,12 @@ struct CommonConfig {
 // Mirrors config.json's `pre_model` object.
 struct PreModelDims {
     int32_t max_seqlen = 128;
-    int32_t mhsa_layers = 8;
+    int32_t decoder_layers = 0;
+    std::vector<int32_t> self_kv_layers;
+    std::vector<int32_t> cross_kv_layers;
+
+    int32_t self_kv_slots() const { return static_cast<int32_t>(self_kv_layers.size()); }
+    int32_t cross_kv_slots() const { return static_cast<int32_t>(cross_kv_layers.size()); }
     int32_t mhsa_heads = 4;
     int32_t attn_dim = 256;
     int32_t ffn_common_dim = 4096;
@@ -176,7 +181,6 @@ struct SegmenterConfig {
 // Top level configuration struct.
 class ModelPackageConfig {
 public:
-    static constexpr const char* kSupportedFormatVersion = "2.2";
 
     // Loads and validates `<package_root>/config.json`.
     static ModelPackageConfig load(const std::string& package_root);

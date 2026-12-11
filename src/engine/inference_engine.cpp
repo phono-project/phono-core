@@ -62,6 +62,14 @@ void validate_method(Module& module, const std::string& name,
     }
 }
 
+void validate_cache_axis(const executorch::runtime::MethodMeta& meta, size_t index,
+                         bool is_input, int32_t slots, const char* label) {
+    const auto tensor = is_input ? meta.input_tensor_meta(index) : meta.output_tensor_meta(index);
+    if (!tensor.ok() || tensor->sizes().size() != 6 || tensor->sizes()[0] != slots) {
+        throw std::runtime_error(std::string("InferenceEngine: invalid cache layer axis for ") + label);
+    }
+}
+
 struct TokenScore {
     int32_t id = 0;
     double log_prob = -std::numeric_limits<double>::infinity();
@@ -139,7 +147,7 @@ InferenceEngine::InferenceEngine(const std::string& package_root,
         pre_methods->count(config_.runtime.pre_pass2_method) == 0 ||
         pre_methods->count(config_.runtime.pre_cross_kv_method) == 0) {
         throw std::runtime_error(
-            "InferenceEngine: pre model does not contain configured v2.2 methods");
+            "InferenceEngine: pre model does not contain configured methods");
     }
 
     auto post_methods = post_module_->method_names();
@@ -151,6 +159,10 @@ InferenceEngine::InferenceEngine(const std::string& package_root,
     using executorch::runtime::Tag;
     auto pre1_meta = pre_module_->method_meta(config_.runtime.pre_pass1_method);
     auto pre2_meta = pre_module_->method_meta(config_.runtime.pre_pass2_method);
+    auto cross_meta = pre_module_->method_meta(config_.runtime.pre_cross_kv_method);
+    if (!pre1_meta.ok() || !pre2_meta.ok() || !cross_meta.ok()) {
+        throw std::runtime_error("InferenceEngine: cannot inspect decoder methods");
+    }
     cache_window_input_ = pre1_meta->num_inputs() == 6;
     pre_pass1_cache_only_ = (pre1_meta->num_inputs() == 5 || cache_window_input_) &&
                            pre1_meta->num_outputs() == 1;
@@ -172,6 +184,15 @@ InferenceEngine::InferenceEngine(const std::string& package_root,
                     {Tag::Tensor}, {Tag::Tensor});
     validate_method(*post_module_, config_.runtime.post_method,
                     {Tag::Tensor}, {Tag::Tensor, Tag::Tensor, Tag::Tensor});
+    const int32_t self_slots = config_.pre_model.self_kv_slots();
+    const int32_t cross_slots = config_.pre_model.cross_kv_slots();
+    validate_cache_axis(*pre1_meta, 1, true, self_slots, "pre pass 1 input");
+    validate_cache_axis(*pre1_meta, pre_pass1_cache_only_ ? 0 : 1, false,
+                        self_slots, "pre pass 1 output");
+    validate_cache_axis(*pre2_meta, 1, true, self_slots, "pre pass 2 input");
+    validate_cache_axis(*pre2_meta, 1, false, self_slots, "pre pass 2 output");
+    validate_cache_axis(*pre2_meta, 3, true, cross_slots, "pre pass 2 Cross-KV input");
+    validate_cache_axis(*cross_meta, 0, false, cross_slots, "projected Cross-KV");
     pre_pass1_batch_size_ = method_batch_size(*pre1_meta, 0);
     pre_pass2_batch_size_ = method_batch_size(*pre2_meta, 0);
 
@@ -395,7 +416,7 @@ InferenceError InferenceEngine::run_pre_pass2(const std::vector<int32_t>& input_
             static_cast<size_t>(post.sequence_length) * post.candidate_width ||
         post.candidate_mask.size() != post.candidate_ids.size() ||
         cross_kv.sequence_length != post.sequence_length ||
-        cross_kv.values.size() != static_cast<size_t>(config_.pre_model.mhsa_layers) * 2 *
+        cross_kv.values.size() != static_cast<size_t>(config_.pre_model.cross_kv_slots()) * 2 *
             post.sequence_length * config_.post_model.mhca_attn_dim ||
         cross_q_pos_start < 0 || cross_q_pos_start >= post.sequence_length) {
         return InferenceError::InvalidArgument;
@@ -431,7 +452,7 @@ InferenceError InferenceEngine::run_pre_pass2(const std::vector<int32_t>& input_
     auto position = make_tensor_ptr(std::vector<int32_t>{1}, position_data.data(),
                                     ScalarType::Long);
     auto cross = make_tensor_ptr(
-        {config_.pre_model.mhsa_layers, 2, 1, post.sequence_length,
+        {config_.pre_model.cross_kv_slots(), 2, 1, post.sequence_length,
          config_.post_model.mhca_heads, config_.post_model.cross_head_dim()},
         const_cast<float*>(cross_kv.values.data()), ScalarType::Float);
     auto post_offset = make_tensor_ptr(std::vector<int32_t>{}, &post_position_offset,
@@ -501,7 +522,7 @@ InferenceError InferenceEngine::run_pre_cross_kv(const PostModelOutput& post,
     }
     const auto& tensor = result->at(0).toTensor();
     const auto sizes = tensor.sizes();
-    if (sizes.size() != 6 || sizes[0] != config_.pre_model.mhsa_layers || sizes[1] != 2 ||
+    if (sizes.size() != 6 || sizes[0] != config_.pre_model.cross_kv_slots() || sizes[1] != 2 ||
         sizes[2] != 1 || sizes[3] != post.sequence_length ||
         sizes[4] != config_.post_model.mhca_heads ||
         sizes[5] != config_.post_model.cross_head_dim()) {
@@ -578,7 +599,7 @@ InferenceSession::InferenceSession(InferenceEngine& engine, const core::CoreConf
     }
     const auto& cfg = engine_.config();
     fill_kv_ = context::make_zero_persistent_tensor(
-        {cfg.pre_model.mhsa_layers, 2, 1, cfg.pre_model.max_seqlen,
+        {cfg.pre_model.self_kv_slots(), 2, 1, cfg.pre_model.max_seqlen,
          cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
 }
 

@@ -10,13 +10,9 @@ phono-core is the C++ inference engine for PhonoP2C. It generates Chinese candid
 
 ## 快速体验 / Try the engine
 
-按[构建指南](docs/zh-cn/build.md)从源码编译演示程序。另下载一个完整的 v2.2 模型包：[W4A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w4a8_model) 或 [W8A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w8a8_model)。安装 Hugging Face CLI 后，例如：
+按[构建指南](docs/zh-cn/build.md)编译演示程序，并用 PhonoP2C 的 `tools/build_pack.py` 生成对应的开发模型包。已发布的 v2.2 模型包请搭配与它们配套的 core 发行版。
 
-Build the demos from source using the [build guide](docs/en-us/build.md). Download a complete v2.2 model package separately: [W4A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w4a8_model) or [W8A8](https://huggingface.co/afirelily/phonop2c_v2_2_base_w8a8_model). With the Hugging Face CLI installed, for example:
-
-```sh
-hf download afirelily/phonop2c_v2_2_base_w4a8_model --local-dir ./phonop2c_v2_2_base_w4a8_model
-```
+Build the demos using the [build guide](docs/en-us/build.md) and use PhonoP2C's `tools/build_pack.py` to produce a matching development package. Use published v2.2 packages with their matching core releases.
 
 在仓库根目录运行，将 `<model-dir>` 替换为模型目录的绝对路径。
 
@@ -55,9 +51,9 @@ The public interface is in `phono_api.h`. See the [C API guide](docs/en-us/c-api
 
 ## 模型与运行配置 / Models and runtime configuration
 
-当前支持 v2.2 模型包，模型目录应包含 `config.json`、`bins/` 和 `vocabs/`。每个平台的同一运行库支持 W4A8 和 W8A8 两种模型。模型包格式和兼容要求见 [SDK 说明](docs/sdk-release.md)。
+开发版要求模型包声明独立的 Self-KV 和 Cross-KV 层索引，模型目录应包含 `config.json`、`bins/` 和 `vocabs/`。每个平台的同一运行库支持 W4A8 和 W8A8 两种模型。模型包格式和兼容要求见 [SDK 说明](docs/sdk-release.md)。
 
-The engine supports v2.2 model packages containing `config.json`, `bins/`, and `vocabs/`. Each platform's runtime supports both W4A8 and W8A8 models. See the [SDK guide](docs/sdk-release.md) for the package layout and compatibility requirements.
+Development model packages declare separate Self-KV and Cross-KV layer indices alongside `config.json`, `bins/`, and `vocabs/`. Each platform's runtime supports both W4A8 and W8A8 models. See the [SDK guide](docs/sdk-release.md) for the package layout and compatibility requirements.
 
 运行参数通过 `engine_config.json` 和 `context_manager.json` 配置，分别控制分词与生成、上下文管理。演示包在 `share/phono-core/core_configs/` 中提供默认配置，源码仓库中位于 `core_configs/`。参数说明见 [中文](docs/zh-cn/core-config.md) / [English](docs/en-us/core-config.md)。
 
@@ -77,9 +73,9 @@ pixi run build
 pixi run test
 ```
 
-模型级测试需将 `PHONO_TEST_MODEL_DIR` 指向完整的 v2.2 模型包；未设置时这些测试会跳过。编译后的演示程序位于 `build/bin/`，从仓库根目录运行 `build/bin/cli_demo_capi <model-dir>`（Windows 使用 `.exe`），默认读取 `core_configs/`。性能测试命令见构建指南。
+模型级测试需将 `PHONO_TEST_MODEL_DIR` 指向完整的兼容模型包；未设置时这些测试会跳过。编译后的演示程序位于 `build/bin/`，从仓库根目录运行 `build/bin/cli_demo_capi <model-dir>`（Windows 使用 `.exe`），默认读取 `core_configs/`。性能测试命令见构建指南。
 
-Set `PHONO_TEST_MODEL_DIR` to a complete v2.2 model package to run model tests; otherwise those tests are skipped. Built demos are in `build/bin/`. Run `build/bin/cli_demo_capi <model-dir>` from the repository root (use `.exe` on Windows) to load defaults from `core_configs/`. Benchmark instructions are in the build guide.
+Set `PHONO_TEST_MODEL_DIR` to a complete compatible model package to run model tests; otherwise those tests are skipped. Built demos are in `build/bin/`. Run `build/bin/cli_demo_capi <model-dir>` from the repository root (use `.exe` on Windows) to load defaults from `core_configs/`. Benchmark instructions are in the build guide.
 
 ## 代码与详细文档 / Code and documentation
 

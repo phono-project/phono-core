@@ -38,7 +38,9 @@ void check(bool condition, const char* message) {
 phono::core::ModelPackageConfig test_config() {
     phono::core::ModelPackageConfig cfg;
     cfg.pre_model.max_seqlen = 16;
-    cfg.pre_model.mhsa_layers = 1;
+    cfg.pre_model.decoder_layers = 1;
+    cfg.pre_model.self_kv_layers = {0};
+    cfg.pre_model.cross_kv_layers = {0};
     cfg.pre_model.mhsa_heads = 1;
     cfg.pre_model.attn_dim = 4;
     cfg.post_model.max_seqlen = 8;
@@ -399,29 +401,41 @@ void test_model_format_version() {
     const auto dir = std::filesystem::temp_directory_path() / "phono_core_format_test";
     std::filesystem::create_directories(dir);
 
-    write_file(dir / "config.json", R"({"model_format_version":"2.2"})");
-    const auto valid = phono::core::ModelPackageConfig::load(dir.string());
-    check(valid.model_format_version == "2.2", "v2.2 JSON format should load");
-
-    write_file(dir / "config.json", R"({
-        "model_format_version":"2.2",
+    auto config = nlohmann::json::parse(R"({
+        "model_format_version":"development",
+        "pre_model":{"decoder_layers":4,"self_kv_layers":[1,2,3],"cross_kv_layers":[0,2]},
         "segmenter":{"layout":"BHWC","min_input_chars":3,
                      "max_input_chars":128,"quantization":"none"}
     })");
-    const auto with_segmenter = phono::core::ModelPackageConfig::load(dir.string());
-    check(with_segmenter.segmenter.has_value(), "JSON segmenter config should load");
-    check(with_segmenter.segmenter->quantization == "none",
-          "segmenter quantization metadata should be retained");
+    write_file(dir / "config.json", config.dump());
+    const auto valid = phono::core::ModelPackageConfig::load(dir.string());
+    check(valid.model_format_version == "development", "format label should be retained");
+    check(valid.pre_model.self_kv_slots() == 3 && valid.pre_model.cross_kv_slots() == 2,
+          "Self-KV and Cross-KV must have independent slot counts");
+    check(valid.segmenter.has_value(), "JSON segmenter config should load");
+    check(valid.segmenter->quantization == "none", "segmenter quantization metadata should be retained");
 
-    for (const std::string& value : {"2", "\"2.1\"", "null"}) {
-        write_file(dir / "config.json", "{\"model_format_version\":" + value + "}");
-        bool rejected = false;
+    const auto rejects = [&](const nlohmann::json& invalid) {
+        write_file(dir / "config.json", invalid.dump());
         try {
             static_cast<void>(phono::core::ModelPackageConfig::load(dir.string()));
         } catch (const std::exception&) {
-            rejected = true;
+            return true;
         }
-        check(rejected, "non-v2.2 model format should be rejected");
+        return false;
+    };
+    check(rejects(nlohmann::json::parse(R"({
+        "model_format_version":"2.2", "pre_model":{"mhsa_layers":4}
+    })")), "old shared-axis layout should be rejected");
+    auto invalid = config;
+    invalid.erase("model_format_version");
+    check(rejects(invalid), "missing format label should be rejected");
+    for (const auto& layers : {nlohmann::json::array({0, 0}), nlohmann::json::array({3, 1}),
+                              nlohmann::json::array({4}), nlohmann::json::array({0.5}),
+                              nlohmann::json::array()}) {
+        invalid = config;
+        invalid["pre_model"]["cross_kv_layers"] = layers;
+        check(rejects(invalid), "invalid compact cache mapping should be rejected");
     }
     std::filesystem::remove_all(dir);
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <stdexcept>
@@ -20,6 +21,25 @@ T get_or(const json& j, const char* key, T default_value) {
         return j.at(key).get<T>();
     }
     return default_value;
+}
+
+std::vector<int32_t> read_cache_layers(const json& pre, const char* key, int32_t depth) {
+    const auto& indices = pre.at(key);
+    if (!indices.is_array() || indices.empty()) {
+        throw std::runtime_error(std::string("pre_model.") + key + " must be a non-empty array");
+    }
+    std::vector<int32_t> layers;
+    for (const auto& index : indices) {
+        if (!index.is_number_integer() || index < 0 || index >= depth) {
+            throw std::runtime_error(std::string("invalid decoder layer index in pre_model.") + key);
+        }
+        const auto layer = index.get<int32_t>();
+        if (!layers.empty() && layer <= layers.back()) {
+            throw std::runtime_error(std::string("pre_model.") + key + " must be strictly increasing");
+        }
+        layers.push_back(layer);
+    }
+    return layers;
 }
 
 int32_t model_beam_width(const ModelPackageConfig& model) {
@@ -234,10 +254,8 @@ ModelPackageConfig ModelPackageConfig::load(const std::string& package_root) {
     cfg.model_version = get_or<std::string>(root, "model_version", cfg.model_version);
     cfg.model_format_version = get_or<std::string>(
         root, "model_format_version", cfg.model_format_version);
-    if (cfg.model_format_version != ModelPackageConfig::kSupportedFormatVersion) {
-        throw std::runtime_error(
-            "ModelPackageConfig::load: unsupported model_format_version; expected \"" +
-            std::string(ModelPackageConfig::kSupportedFormatVersion) + "\"");
+    if (cfg.model_format_version.empty()) {
+        throw std::runtime_error("ModelPackageConfig::load: missing model_format_version");
     }
 
     // common
@@ -247,15 +265,27 @@ ModelPackageConfig ModelPackageConfig::load(const std::string& package_root) {
         cfg.common.rope_theta = get_or<double>(c, "rope_theta", cfg.common.rope_theta);
     }
 
-    // pre_model
-    if (root.contains("pre_model")) {
-        const json& p = root.at("pre_model");
-        cfg.pre_model.max_seqlen = get_or<int32_t>(p, "max_seqlen", cfg.pre_model.max_seqlen);
-        cfg.pre_model.mhsa_layers = get_or<int32_t>(p, "mhsa_layers", cfg.pre_model.mhsa_layers);
-        cfg.pre_model.mhsa_heads = get_or<int32_t>(p, "mhsa_heads", cfg.pre_model.mhsa_heads);
-        cfg.pre_model.attn_dim = get_or<int32_t>(p, "attn_dim", cfg.pre_model.attn_dim);
-        cfg.pre_model.ffn_common_dim = get_or<int32_t>(p, "ffn_common_dim", cfg.pre_model.ffn_common_dim);
+    // The compact cache layout is required while the model format is in development.
+    if (!root.contains("pre_model") || !root.at("pre_model").is_object()) {
+        throw std::runtime_error("ModelPackageConfig::load: missing pre_model cache layout");
     }
+    const json& pre = root.at("pre_model");
+    if (!pre.contains("decoder_layers") || !pre.contains("self_kv_layers") ||
+        !pre.contains("cross_kv_layers")) {
+        throw std::runtime_error(
+            "ModelPackageConfig::load: pre_model requires decoder_layers, self_kv_layers and cross_kv_layers");
+    }
+    const auto& depth = pre.at("decoder_layers");
+    if (!depth.is_number_integer() || depth <= 0 || depth > std::numeric_limits<int32_t>::max()) {
+        throw std::runtime_error("pre_model.decoder_layers must be a positive integer");
+    }
+    cfg.pre_model.decoder_layers = depth.get<int32_t>();
+    cfg.pre_model.self_kv_layers = read_cache_layers(pre, "self_kv_layers", cfg.pre_model.decoder_layers);
+    cfg.pre_model.cross_kv_layers = read_cache_layers(pre, "cross_kv_layers", cfg.pre_model.decoder_layers);
+    cfg.pre_model.max_seqlen = get_or<int32_t>(pre, "max_seqlen", cfg.pre_model.max_seqlen);
+    cfg.pre_model.mhsa_heads = get_or<int32_t>(pre, "mhsa_heads", cfg.pre_model.mhsa_heads);
+    cfg.pre_model.attn_dim = get_or<int32_t>(pre, "attn_dim", cfg.pre_model.attn_dim);
+    cfg.pre_model.ffn_common_dim = get_or<int32_t>(pre, "ffn_common_dim", cfg.pre_model.ffn_common_dim);
 
     // post_model
     if (root.contains("post_model")) {

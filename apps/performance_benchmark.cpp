@@ -177,7 +177,7 @@ void run(const Options& options) {
     const int32_t pre1_batch = engine->pre_pass1_batch_size();
     if (pre1_batch <= 0) throw std::runtime_error("pre pass1 has no fixed representative batch");
     phono::context::PersistentTensor pre1_cache = phono::context::make_zero_persistent_tensor(
-        {cfg.pre_model.mhsa_layers, 2, pre1_batch, cfg.pre_model.max_seqlen,
+        {cfg.pre_model.self_kv_slots(), 2, pre1_batch, cfg.pre_model.max_seqlen,
          cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
     for (int32_t length : std::vector<int32_t>{1, 2, 8, 32, 64}) {
         std::vector<int32_t> input(static_cast<size_t>(pre1_batch) * length, context_id);
@@ -192,7 +192,7 @@ void run(const Options& options) {
     const int32_t pre2_batch = engine->pre_pass2_batch_size();
     if (pre2_batch <= 0) throw std::runtime_error("pre pass2 has no fixed representative batch");
     phono::context::PersistentTensor pre2_cache = phono::context::make_zero_persistent_tensor(
-        {cfg.pre_model.mhsa_layers, 2, pre2_batch, cfg.pre_model.max_seqlen,
+        {cfg.pre_model.self_kv_slots(), 2, pre2_batch, cfg.pre_model.max_seqlen,
          cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
     for (int32_t length : sequence_lengths) {
         const std::vector<int32_t> pinyin = pinyin_prefix(tokenizer, length);
@@ -214,7 +214,7 @@ void run(const Options& options) {
 
     phono::context::PersistentTensor cache_microbenchmark =
         phono::context::make_zero_persistent_tensor(
-            {cfg.pre_model.mhsa_layers, 2, core.beam_size, cfg.pre_model.max_seqlen,
+            {cfg.pre_model.self_kv_slots(), 2, core.beam_size, cfg.pre_model.max_seqlen,
              cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
     std::fill(cache_microbenchmark.storage->begin(), cache_microbenchmark.storage->end(), 1.0f);
     const Statistics zero_stats = measure(

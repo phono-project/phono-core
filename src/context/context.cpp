@@ -61,7 +61,7 @@ ContextManager::ContextManager(const core::ModelPackageConfig& cfg, size_t num_c
     // One contiguous zeroed allocation with the context index as the leading
     // dimension. Every Context is a view into it.
     stacked_pre_self_kv_ = make_zero_persistent_tensor(
-        {n, cfg.pre_model.mhsa_layers, 2, B, pre_max, cfg.pre_model.mhsa_heads,
+        {n, cfg.pre_model.self_kv_slots(), 2, B, pre_max, cfg.pre_model.mhsa_heads,
          cfg.pre_model.self_head_dim()});
 
     max_ids_ = static_cast<size_t>(core_config_.max_context_length);
@@ -78,14 +78,14 @@ ContextManager::ContextManager(const core::ModelPackageConfig& cfg, size_t num_c
 Context ContextManager::make_context(size_t index) {
     const int32_t B = core_config_.beam_size;
     const int32_t pre_max = cfg_.pre_model.max_seqlen;
-    const int64_t pre_layers = cfg_.pre_model.mhsa_layers;
+    const int64_t pre_layers = cfg_.pre_model.self_kv_slots();
     const int64_t pre_heads = cfg_.pre_model.mhsa_heads;
     const int64_t pre_hd = cfg_.pre_model.self_head_dim();
     const int64_t pre_stride = pre_layers * 2 * B * pre_max * pre_heads * pre_hd;
     Context c;
     c.self_kv = stacked_pre_self_kv_.view(
         static_cast<int64_t>(index) * pre_stride,
-        {cfg_.pre_model.mhsa_layers, 2, B, pre_max, cfg_.pre_model.mhsa_heads,
+        {cfg_.pre_model.self_kv_slots(), 2, B, pre_max, cfg_.pre_model.mhsa_heads,
          cfg_.pre_model.self_head_dim()});
     c.ids_ptr_ = stacked_ids_.data() + static_cast<int64_t>(index) * static_cast<int64_t>(max_ids_);
     c.ids_capacity_ = static_cast<int32_t>(max_ids_);
