@@ -1,6 +1,7 @@
-"""Verify installed SDKs before creating release archives."""
+"""Stage and verify SDK archives or check the complete release set."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -99,25 +100,106 @@ def verify_macos(prefix: Path) -> dict:
     return report
 
 
-def main() -> None:
-    archive_format = 'zip' if os.name == 'nt' else 'gztar'
-    prefixes = sorted(path for path in (ROOT / 'dist').glob('*') if path.is_dir())
-    if not prefixes:
-        raise ValueError('No installed SDKs found in dist; run pixi run install first')
-    # Verify every input before producing any archives.
-    for prefix in prefixes:
-        if (prefix / 'share/phono-core/VERSION').read_text().strip() != version():
-            raise ValueError(f'Installed version does not match VERSION.txt: {prefix}')
-        if prefix.name.startswith('linux-'):
+PLATFORMS = {
+    'linux-x86_64': 'lib/libphono_core.so',
+    'linux-arm64': 'lib/libphono_core.so',
+    'android-armv8': 'lib/libphono_core.so',
+    'macos-arm64': 'lib/libphono_core.dylib',
+    'windows-x64': 'bin/phono_core.dll',
+}
+
+
+def archive_base(target: str) -> str:
+    return f'phono-core-sdk-{version()}-{target}'
+
+
+def archive_name(target: str) -> str:
+    return archive_base(target) + ('.zip' if target == 'windows-x64' else '.tar.gz')
+
+
+def verify_layout(prefix: Path) -> None:
+    target = prefix.name
+    required = {
+        PLATFORMS[target], 'include/phono-core/phono_api.h', 'share/phono-core/VERSION',
+        'share/licenses/phono-core/LICENSE', 'share/licenses/picosha2/LICENSE',
+        'share/licenses/executorch/LICENSE', 'share/licenses/XNNPACK/LICENSE',
+        'lib/cmake/phono-core/phono-coreConfig.cmake',
+        'lib/cmake/phono-core/phono-coreConfigVersion.cmake',
+        'lib/cmake/phono-core/phono-coreTargets.cmake',
+        'lib/cmake/phono-core/phono-coreTargets-release.cmake',
+    }
+    if target == 'windows-x64':
+        required.add('lib/phono_core.lib')
+    if target.startswith(('linux-', 'macos-')):
+        required.add('share/phono-core/build-info.json')
+    files = set()
+    for path in prefix.rglob('*'):
+        if path.is_symlink():
+            raise ValueError(f'Unexpected link: {path}')
+        if path.is_file():
+            name = path.relative_to(prefix).as_posix()
+            if name not in required and not name.startswith('share/licenses/'):
+                raise ValueError(f'Unexpected SDK file: {name}')
+            if not path.stat().st_size:
+                raise ValueError(f'Empty SDK file: {name}')
+            files.add(name)
+    if required - files:
+        raise ValueError(f'Missing SDK files: {sorted(required - files)}')
+    if (prefix / 'share/phono-core/VERSION').read_text().strip() != version():
+        raise ValueError(f'Installed version does not match VERSION.txt: {prefix}')
+
+
+def package(target: str, output: Path) -> None:
+    # Never pick up demos or stale installations from a shared dist/ tree.
+    with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temp:
+        prefix = Path(temp) / target
+        command = ['cmake', '--install', ROOT / 'build' / target, '--config', 'Release',
+                   '--prefix', prefix, '--component', 'sdk']
+        if target == 'android-armv8':
+            command.append('--strip')
+        subprocess.run(command, check=True)
+        if target.startswith('linux-'):
             verify_linux(prefix)
-        elif prefix.name.startswith('macos-'):
+        elif target == 'macos-arm64':
             verify_macos(prefix)
-    output_dir = ROOT / 'artifacts'
-    output_dir.mkdir(exist_ok=True)
-    for prefix in prefixes:
-        basename = f'phono-core-sdk-{version()}-{prefix.name}'
-        shutil.make_archive(str(output_dir / basename), archive_format, prefix)
+        elif target == 'android-armv8':
+            inspect(prefix / PLATFORMS[target], no_rpath=True, c_api_only=True,
+                    allowed_runtime={'libc.so', 'libm.so', 'libdl.so', 'liblog.so',
+                                     'libandroid.so', 'libc++_shared.so'})
+        verify_layout(prefix)
+        output.mkdir(parents=True, exist_ok=True)
+        name = archive_name(target)
+        fmt = 'zip' if target == 'windows-x64' else 'gztar'
+        archive = Path(shutil.make_archive(str(output / archive_base(target)), fmt, prefix))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (output / (name + '.sha256')).write_bytes(f'{digest}  {name}\n'.encode())
+
+
+def verify_set(output: Path) -> None:
+    names = sorted(archive_name(target) for target in PLATFORMS)
+    expected = set(names) | {name + '.sha256' for name in names}
+    actual = {path.name for path in output.iterdir()} - {'SHA256SUMS'}
+    if actual != expected:
+        raise ValueError(f'Unexpected or missing release files: {sorted(actual ^ expected)}')
+    lines = []
+    for name in names:
+        digest = hashlib.sha256((output / name).read_bytes()).hexdigest()
+        line = f'{digest}  {name}\n'.encode()
+        if (output / (name + '.sha256')).read_bytes() != line:
+            raise ValueError(f'Checksum mismatch: {name}')
+        lines.append(line)
+    (output / 'SHA256SUMS').write_bytes(b''.join(lines))
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--verify-set', type=Path, metavar='DIRECTORY')
+    parser.add_argument('--output', type=Path, default=ROOT / 'artifacts')
+    parser.add_argument('--target', choices=PLATFORMS, default=os.environ.get('CMAKE_BUILD_DIR'))
+    args = parser.parse_args()
+    if args.verify_set:
+        verify_set(args.verify_set)
+    elif args.target:
+        package(args.target, args.output)
+    else:
+        parser.error('Specify --target or run through Pixi')

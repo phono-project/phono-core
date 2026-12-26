@@ -1,4 +1,5 @@
 """Regression: Conda RPATH injection must not survive a release link/install."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -12,7 +13,48 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from configure import release_environment, cmake_arguments
 from check_macho import inspect as inspect_macho
 from check_elf import inspect
-from package_sdk import LINUX_ABI_LIMITS
+from package_sdk import LINUX_ABI_LIMITS, PLATFORMS, archive_name, verify_layout, verify_set
+
+
+class ReleaseAssets(unittest.TestCase):
+    def test_require_all_five_matching_archives(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.assertEqual(len(PLATFORMS), 5)
+            for target in PLATFORMS:
+                name = archive_name(target)
+                payload = target.encode()
+                (root / name).write_bytes(payload)
+                digest = hashlib.sha256(payload).hexdigest()
+                (root / (name + '.sha256')).write_bytes(f'{digest}  {name}\n'.encode())
+            verify_set(root)
+            self.assertEqual(len((root / 'SHA256SUMS').read_text().splitlines()), 5)
+            stale = root / 'previous-release.zip'
+            stale.touch()
+            with self.assertRaisesRegex(ValueError, 'Unexpected'):
+                verify_set(root)
+            stale.unlink()
+            archive = root / archive_name('windows-x64')
+            archive.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'Checksum mismatch'):
+                verify_set(root)
+            archive.unlink()
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                verify_set(root)
+
+    def test_sdk_rejects_extra_binaries_and_missing_licenses(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'linux-x86_64'
+            root.mkdir()
+            with self.assertRaisesRegex(ValueError, 'share/licenses/executorch'):
+                verify_layout(root)
+            for name in ('bin/cli_demo_capi', 'lib/libexecutorch.a'):
+                path = root / name
+                path.parent.mkdir()
+                path.touch()
+                with self.assertRaisesRegex(ValueError, 'Unexpected SDK file'):
+                    verify_layout(root)
+                path.unlink()
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux ELF toolchain regression')

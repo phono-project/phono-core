@@ -30,7 +30,7 @@ def number(value: str) -> tuple[int, ...]:
 def inspect(path: Path, *, max_glibc: str | None = None,
             max_glibcxx: str | None = None, max_cxxabi: str | None = None,
             no_rpath: bool = False, c_api_only: bool = False,
-            program: str = "readelf") -> dict:
+            program: str = "readelf", allowed_runtime: set[str] = CORE_RUNTIME) -> dict:
     path = path.resolve(strict=True)
     header = readelf(path, "--file-header", program)
     if not re.search(r"Type:\s+DYN\b", header):
@@ -74,7 +74,7 @@ def inspect(path: Path, *, max_glibc: str | None = None,
         unexpected = [name for name in exports if not name.startswith("phono_")]
         if unexpected:
             raise ValueError(f"Non-C-API symbols exported by {path.name}: {unexpected[:10]}")
-        unexpected_runtime = sorted(set(needed) - CORE_RUNTIME)
+        unexpected_runtime = sorted(set(needed) - allowed_runtime)
         if unexpected_runtime:
             raise ValueError(f"Unexpected runtime dependencies in {path.name}: {unexpected_runtime}")
     return {"path": str(path), "required_abi": maxima, "needed": needed,

@@ -439,7 +439,7 @@ function(install_third_party_licenses)
         cmake_path(GET _file PARENT_PATH _dir)
         get_filename_component(_lib "${_dir}" NAME)
         install(FILES "${_file}"
-                DESTINATION "share/licenses/${_lib}"
+                DESTINATION "share/licenses/${_lib}" COMPONENT sdk
         )
     endforeach()
 endfunction()
