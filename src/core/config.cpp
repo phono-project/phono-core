@@ -269,7 +269,7 @@ json verify_package(const std::string& root, bool model) {
                     seen.insert(name).second,
                 "member");
         auto file = fs::path(root);
-        for (auto& part : fs::path(name)) {
+        for (const auto& part : fs::path(name)) {
             file /= part;
             require(part != "." && part != ".." && !fs::is_symlink(file), "unsafe member");
         }
