@@ -59,6 +59,13 @@ class ReleaseAssets(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux ELF toolchain regression')
 class ReleaseLink(unittest.TestCase):
+    def test_android_codegen_uses_pixi_despite_setup_python_hints(self):
+        env = {'LDFLAGS': '', 'Python_ROOT_DIR': '/host', 'Python3_ROOT_DIR': '/host'}
+        with patch.object(sys, 'executable', '/pixi/bin/python'):
+            args = cmake_arguments('android-armv8', env)
+        for key in ('Python3_EXECUTABLE', 'PYTHON_EXECUTABLE'):
+            self.assertIn(f'-D{key}:FILEPATH=/pixi/bin/python', args)
+
     def test_android_ignores_host_flags_and_uses_the_selected_ndk(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as temporary:
             root = Path(temporary)

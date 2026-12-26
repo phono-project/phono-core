@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -89,7 +90,11 @@ def release_environment(environment: dict[str, str], build: Path, preset: str) -
 
 
 def cmake_arguments(preset: str, environment: dict[str, str]) -> list[str]:
-    arguments = ['cmake', '--preset', preset]
+    # setup-python supplies a separate interpreter for extracting model ZIPs.
+    # Keep both our code generators and ExecuTorch on the active Pixi interpreter.
+    python = Path(sys.executable).as_posix()
+    arguments = ['cmake', '--preset', preset, f'-DPython3_EXECUTABLE:FILEPATH={python}',
+                 f'-DPYTHON_EXECUTABLE:FILEPATH={python}']
     if os.name != 'nt':
         # Explicit cache values also replace contaminated flags on reconfigure.
         for kind in ('EXE', 'SHARED', 'MODULE'):
