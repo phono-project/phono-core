@@ -263,6 +263,7 @@ set(PHONO_CORE_SOURCES
     src/context/kv_cache.cpp
     src/context/context.cpp
     src/engine/inference_engine.cpp
+    src/engine/dot.cpp
     src/engine/codec.cpp
     src/engine/memory.cpp
     src/engine/pinyin_segmenter.cpp
@@ -346,7 +347,7 @@ function(phono_configure_target TARGET LINK_VISIBILITY)
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/phono-core>)
   target_compile_features(${TARGET} ${LINK_VISIBILITY} cxx_std_20)
   target_link_libraries(${TARGET} ${LINK_VISIBILITY} nlohmann_json::nlohmann_json)
-  target_link_libraries(${TARGET} PRIVATE phono_storage)
+  target_link_libraries(${TARGET} PRIVATE phono_storage cpuinfo)
   target_link_libraries(${TARGET} ${LINK_VISIBILITY} ${PHONO_UNI_ALGO_LIBRARIES})
   phono_link_executorch(${TARGET} ${LINK_VISIBILITY})
 endfunction()

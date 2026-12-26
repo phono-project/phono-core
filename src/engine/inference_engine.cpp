@@ -1,13 +1,9 @@
 #include "engine/inference_engine.hpp"
+#include "engine/dot.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-#include <immintrin.h>
-#elif defined(__aarch64__)
-#include <arm_neon.h>
-#endif
 #include <stdexcept>
 
 #include <executorch/extension/tensor/tensor.h>
@@ -274,52 +270,6 @@ Floats history(context::Context& c, const Resources& r, int n, int gap = 0) {
     return result;
 }
 } // namespace
-namespace {
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-// Sign-extend both operands. maddubs saturates its adjacent pair sums.
-__attribute__((target("avx2"))) int dot_avx2(const int8_t* a, const int8_t* w, int width) {
-    auto sum = _mm256_setzero_si256();
-    for (int i = 0; i < width; i += 16) {
-        auto x = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i)));
-        auto y = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(w + i)));
-        sum = _mm256_add_epi32(sum, _mm256_madd_epi16(x, y));
-    }
-    auto v = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1));
-    v = _mm_hadd_epi32(v, v);
-    return _mm_cvtsi128_si32(_mm_hadd_epi32(v, v));
-}
-#endif
-int64_t dot(const int8_t* a, const int8_t* w, int width) {
-    if (width % 16 || width > INT32_MAX / (128 * 128)) {
-        int64_t sum = 0;
-        for (int i = 0; i < width; ++i)
-            sum += int(a[i]) * w[i];
-        return sum;
-    }
-#if defined(__aarch64__)
-    int32x4_t sum = vdupq_n_s32(0);
-    for (int i = 0; i < width; i += 16) {
-        auto x = vld1q_s8(a + i), y = vld1q_s8(w + i);
-#if defined(__ARM_FEATURE_DOTPROD)
-        sum = vdotq_s32(sum, x, y);
-#else
-        sum = vpadalq_s16(sum, vmull_s8(vget_low_s8(x), vget_low_s8(y)));
-        sum = vpadalq_s16(sum, vmull_high_s8(x, y));
-#endif
-    }
-    return vaddvq_s32(sum);
-#else
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    if (__builtin_cpu_supports("avx2"))
-        return dot_avx2(a, w, width);
-#endif
-    int32_t sum = 0;
-    for (int i = 0; i < width; i++)
-        sum += int32_t(w[i]) * a[i];
-    return sum;
-#endif
-}
-} // namespace
 Floats InferenceEngine::project(int py, const float* x) const {
     int width = config_.plan.model_dim;
     float maxabs = 1e-9f;
@@ -335,7 +285,7 @@ Floats InferenceEngine::project(int py, const float* x) const {
     Floats logits;
     logits.reserve(candidates_[py].size());
     for (auto id : candidates_[py]) {
-        auto sum = dot(a.data(), weights_.data() + id * width, width);
+        auto sum = dot_i8(a.data(), weights_.data() + id * width, width);
         logits.push_back(sum * scale * scales_[id]);
     }
     return logits;

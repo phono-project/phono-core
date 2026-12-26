@@ -12,6 +12,7 @@
 #include "algo/pinyin_segment.hpp"
 #include "algo/zh2hans.hpp"
 #include "context/context.hpp"
+#include "engine/dot.hpp"
 #include "core/config.hpp"
 #include "core/text_normalizer.hpp"
 #include "core/pinyin_normalizer.hpp"
@@ -295,6 +296,22 @@ void test_cache_slice_operations() {
     check(cache.data()[5] == 5.0f, "slice reorder must preserve dirty future data");
 }
 
+void test_sparse_dot() {
+    for (int width : {1, 15, 16, 17, 64, 256, 512, 131056, 131072}) {
+        std::vector<int8_t> a(width + 1, -128), w(width + 1, -128);
+        check(phono::engine::dot_i8(a.data() + 1, w.data() + 1, width) == int64_t(width) * 16384,
+              "signed dot product must not saturate or overflow");
+        int64_t expected = 0;
+        for (int i = 1; i <= width; ++i) {
+            a[i] = (i * 31 % 256) - 128;
+            w[i] = (i * 13 % 255) - 127;
+            expected += int(a[i]) * w[i];
+        }
+        check(phono::engine::dot_i8(a.data() + 1, w.data() + 1, width) == expected,
+              "runtime-selected kernel must match unaligned scalar dot product");
+    }
+}
+
 void test_context_auto_matching() {
     const auto cfg = test_config();
     const phono::core::CoreConfig core = test_core_config();
@@ -552,6 +569,7 @@ int main() {
     test_tokenizer_normalizes_and_skips_unknown();
     test_zh2hans_simplification();
     test_cache_slice_operations();
+    test_sparse_dot();
     test_context_auto_matching();
     test_core_config_default_and_parse();
     test_model_format_version();
