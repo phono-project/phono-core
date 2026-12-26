@@ -48,6 +48,19 @@ void Context::retain(int32_t discarded, int32_t retained) {
     truncate_context_ids(retained);
 }
 
+int Context::snapshot_window(std::span<const int32_t> ids, const core::CoreConfig& cfg) const {
+    const int cap = cfg.max_history_length;
+    if (!has_history() || ids_len_ < cap - cfg.slack_interval || ids.size() < size_t(cap))
+        return 0;
+    // Search at most one slack interval. Prefer an unchanged suffix over
+    // interpreting repeated text as newly committed tokens.
+    for (int length = ids_len_; length <= cap; ++length) {
+        if (std::equal(ids_ptr_, ids_ptr_ + ids_len_, ids.end() - length))
+            return length;
+    }
+    return 0;
+}
+
 void Context::clear() {
 
     self_kv.zero_();
@@ -208,9 +221,30 @@ size_t ContextManager::choose_replacement_slot() {
 }
 
 Context* ContextManager::get_context_auto(const std::vector<int32_t>& token_ids) {
-    std::vector<int32_t> target_ids = token_ids;
-    if (target_ids.size() > max_ids_) {
-        target_ids.erase(target_ids.begin(), target_ids.end() - max_ids_);
+    std::span<const int32_t> target_ids(token_ids);
+    if (!target_ids.empty() && target_ids.front() == cfg_.plan.text - 1)
+        target_ids = target_ids.subspan(1);
+    const int cap = core_config_.max_history_length;
+    if (target_ids.size() >= size_t(cap)) {
+        // Select before truncating. A previous slide can leave an intact
+        // cache anywhere in the last window, even for a fixed-size snapshot.
+        size_t best = contexts_.size();
+        int reused = 0, added = cap;
+        for (size_t i = 0; i < contexts_.size(); ++i) {
+            int window = contexts_[i].snapshot_window(target_ids, core_config_);
+            int length = contexts_[i].context_ids_len();
+            if (window && (length > reused || (length == reused && window - length < added))) {
+                best = i;
+                reused = length;
+                added = window - length;
+            }
+        }
+        if (best != contexts_.size()) {
+            touch_slot(best, true);
+            return &contexts_[best];
+        }
+        if (target_ids.size() > size_t(cap))
+            target_ids = target_ids.last(cap - core_config_.slack_interval);
     }
 
     const int32_t target_len = static_cast<int32_t>(target_ids.size());

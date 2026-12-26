@@ -130,6 +130,8 @@ PHONO_API void phono_context_manager_destroy(phono_context_manager* manager);
 PHONO_API int32_t phono_context_manager_num_contexts(const phono_context_manager* manager);
 PHONO_API phono_context* phono_context_manager_get_by_id(phono_context_manager* manager,
                                                          int32_t id);
+// Pass the complete available committed snapshot (no frontend token cap).
+// Use the same ids for replace_context. The core aligns its sliding window.
 PHONO_API phono_context* phono_context_manager_get_auto(phono_context_manager* manager,
                                                         const int32_t* context_ids,
                                                         int32_t context_count);

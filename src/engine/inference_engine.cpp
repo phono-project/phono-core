@@ -358,29 +358,44 @@ InferenceError InferenceSession::fill(context::Context& c, const Ids& added) {
     ids.insert(ids.end(),
                added.begin() + (!added.empty() && added.front() == engine_.config().plan.text - 1),
                added.end());
-    return replace_context(c, ids);
+    return prefill(c, std::move(ids), true);
 }
 InferenceError InferenceSession::replace_context(context::Context& c, const Ids& input) {
+    const int bos = engine_.config().plan.text - 1;
+    return prefill(c, Ids(input.begin() + (!input.empty() && input.front() == bos), input.end()), false);
+}
+InferenceError InferenceSession::prefill(context::Context& c, Ids ids, bool append) {
     SingleThread guard;
     auto& cfg = engine_.config();
     auto& p = cfg.plan;
     int bos = p.text - 1;
-    Ids ids(input.begin() + (!input.empty() && input.front() == bos), input.end());
     if (std::any_of(ids.begin(), ids.end(), [&](int i) { return i < 0 || i >= bos; }))
         return InferenceError::InvalidArgument;
     if (ids.empty())
         return reset(c);
     int old = c.has_history() ? c.context_ids_len() : 0;
     int gap = 0;
-    if (ids.size() > size_t(core_config_.max_history_length)) {
+    // Explicit appends have a known boundary, even for repeated tokens.
+    const int window = append ? 0 : c.snapshot_window(ids, core_config_);
+    if (window) {
+        ids.erase(ids.begin(), ids.end() - window);
+    } else if (ids.size() > size_t(core_config_.max_history_length)) {
         auto target = core_config_.max_history_length - core_config_.slack_interval;
         auto drop = ids.size() - target;
-        if (ids.size() >= size_t(old) && drop < size_t(old) &&
-            std::equal(ids.begin(), ids.begin() + old, c.context_ids()))
-            gap = drop;
-        else
-            old = 0;
         ids.erase(ids.begin(), ids.end() - target);
+        if (append) {
+            gap = std::min(drop, size_t(old));
+        } else {
+            // Direct replacement can also cross the cap in one multi-token
+            // commit, without get_context_auto having shifted the slot.
+            for (int offset = std::max(0, old - target);
+                 offset <= old - core_config_.min_accept_context; ++offset) {
+                if (std::equal(c.context_ids() + offset, c.context_ids() + old, ids.begin())) {
+                    gap = offset;
+                    break;
+                }
+            }
+        }
     }
     if (ids.size() > size_t(c.context_ids_capacity()))
         return InferenceError::ContextLimitExceeded;

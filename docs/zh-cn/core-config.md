@@ -74,4 +74,6 @@
 
 除 `schema_version` 外的字段可以省略并使用模型推导值。`N`、`T` 等旧键名不再生效。
 
+前端应将可用的完整上文依次传给 `get_auto` 和 `replace_context`，由核心对齐缓存并选择窗口。已知新增的 token 可直接用 `fill` 追加。
+
 默认窗口为 **56 → 48**，BOS 单独保留。恰好填满 56 个历史 token 时，在下一次生成前左移 8 个位置。追加后超过 56 时立即保留最新 48 个 token。显式设置的合法窗口仍然生效。超出模型限制时，C++ 返回 `CoreConfigError`，C ABI 返回 `PHONO_CONFIG_ERROR`，详细原因可通过 `phono_last_error_message` 获取。

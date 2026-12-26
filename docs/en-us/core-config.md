@@ -77,4 +77,6 @@ loading; it does not remove operators or dtypes from the compiled library.
 
 Fields other than `schema_version` may be omitted and use model-derived defaults. Unknown legacy names such as `N` and `T` have no effect.
 
+Pass the same available history to `get_auto` and `replace_context`. The core aligns cached tokens and selects the window. Use `fill` for known appends.
+
 The default **56 → 48** window counts committed tokens and preserves BOS separately. At exactly 56 tokens the window shifts by 8 before the next generation. An append beyond 56 immediately retains the newest 48 tokens. Explicit valid overrides still apply. Violating a model limit returns `CoreConfigError` in C++ or `PHONO_CONFIG_ERROR` in C, with detail in `phono_last_error_message`.

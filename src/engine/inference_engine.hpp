@@ -139,9 +139,8 @@ class InferenceSession {
 
     // Runs autoregressive beam search over pinyin-vocabulary ids. context_ids
     // may be supplied as the full current context; an empty vector uses the
-    // context already committed in `context`. History longer than
-    // max_history_length is truncated to max_history_length - slack_interval
-    // first, and the pinyin window is capped at max_pinyin_length. On
+    // context already committed in `context`. Snapshots reuse the active sliding
+    // window. The pinyin window is capped at max_pinyin_length. On
     // cancellation the generation cursors are rolled back so the context is
     // left at its committed history state.
     // Successful results contain up to beam_size() finite-score candidates.
@@ -154,6 +153,7 @@ class InferenceSession {
     const core::CoreConfig& core_config() const { return core_config_; }
 
   private:
+    InferenceError prefill(context::Context& context, Ids ids, bool append);
     InferenceEngine& engine_;
     core::CoreConfig core_config_;
     int32_t beam_size_;

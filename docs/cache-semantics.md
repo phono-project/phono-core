@@ -21,6 +21,14 @@ already written into self-attention KV.
 
 ## Sliding history
 
+Pass the same available committed text IDs to `get_auto` and `replace_context`.
+The core aligns each slot against the tail of the snapshot before applying a
+cold window limit. A 48-token cache can grow to 56 even when the application
+always supplies the last 256 tokens. At 56, generation evicts eight rows.
+Replaying the snapshot reuses the remaining 48. An oversized cold snapshot
+starts at 48. For ambiguous repeated text the most recent occurrence wins
+within a slot. Use `fill` for known appends, including repeated tokens.
+
 Eviction retains the BOS attention sink and shifts pre-RoPE K/V for retained
 tokens. This is not a simple stale-RoPE rotation bug. However, deep cached states
 can still encode information from evicted text. Shifting them is an approximation

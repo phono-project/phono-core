@@ -132,6 +132,58 @@ void run(const std::string& package_root) {
               "generation at the default cap must retain BOS and the newest 48 raw KV rows");
     }
 
+    if (defaults.max_history_length == 56) {
+        // Mirror an IME: replay the same full snapshot on every keystroke,
+        // then move a fixed-size surrounding-text window by one on commit.
+        phono::context::ContextManager slots(cfg, 3, defaults);
+        phono::engine::InferenceSession automatic(engine);
+        const auto ni = pinyin_ids(tokenizer, {"ni"});
+        std::vector<int32_t> snapshot(192);
+        for (int i = 0; i < 192; ++i) snapshot[i] = i + 1;
+        auto* slot = slots.get_context_auto(snapshot);
+        check(automatic.replace_context(*slot, snapshot) == phono::engine::InferenceError::Ok &&
+                  slot->context_ids_len() == 48, "cold long snapshot retains the newest window");
+        // Tag the BOS row to detect full refills even on deterministic kernels.
+        const float original = slot->self_kv.data()[0];
+        slot->self_kv.data()[0] = std::nextafter(original, 1.f + original);
+        const auto bos = slot->self_kv.snapshot_batch_slice(0, 0, 1);
+        for (int i = 0; i < 25; ++i) {
+            const int before = 48 + i % 8;
+            const auto rows = slot->self_kv.snapshot_batch_slice(0, 1, before);
+            check(slots.get_context_auto(snapshot) == slot && slot->context_ids_len() == before &&
+                      automatic.replace_context(*slot, snapshot) == phono::engine::InferenceError::Ok &&
+                      slot->self_kv.snapshot_batch_slice(0, 1, before) == rows,
+                  "unchanged long history must reuse the active slot and every cached row");
+            snapshot.erase(snapshot.begin());
+            snapshot.push_back(193 + i);
+            check(slots.get_context_auto(snapshot) == slot && slot->context_ids_len() == before &&
+                      automatic.replace_context(*slot, snapshot) == phono::engine::InferenceError::Ok &&
+                      slot->context_ids_len() == before + 1 &&
+                      slot->self_kv.snapshot_batch_slice(0, 1, before) == rows,
+                  "append only the new token to a moving snapshot");
+            const int after = before == 55 ? 48 : before + 1;
+            const auto retained = slot->self_kv.snapshot_batch_slice(0, before + 2 - after, after);
+            check(automatic.generate(*slot, ni).ok() && slot->context_ids_len() == after &&
+                      slot->history_seqlen() == after + 1 &&
+                      std::equal(snapshot.end() - after, snapshot.end(), slot->context_ids()) &&
+                      slot->self_kv.snapshot_batch_slice(0, 0, 1) == bos &&
+                      slot->self_kv.snapshot_batch_slice(0, 1, after) == retained,
+                  "slide without recomputing BOS or retained KV");
+        }
+        const auto tail = slot->self_kv.snapshot_batch_slice(0, 12, 38);
+        for (int i = 0; i < 10; ++i) snapshot.push_back(220 + i);
+        check(slots.get_context_auto(snapshot) == slot && slot->context_ids_len() == 38 &&
+                  automatic.replace_context(*slot, snapshot) == phono::engine::InferenceError::Ok &&
+                  slot->context_ids_len() == 48 &&
+                  slot->self_kv.snapshot_batch_slice(0, 1, 38) == tail,
+              "multi-token overflow reuses the surviving suffix");
+        snapshot.erase(snapshot.begin(), snapshot.end() - 56);
+        check(slots.get_context_auto(snapshot) == slot &&
+                  automatic.replace_context(*slot, snapshot) == phono::engine::InferenceError::Ok &&
+                  slot->context_ids_len() == 48 && slot->self_kv.snapshot_batch_slice(0, 0, 1) == bos,
+              "replaying exactly the cap after eviction must not restore discarded tokens");
+    }
+
     // Exercise the real fixture with a shorter pinyin window.
     phono::core::CoreConfig core;
 

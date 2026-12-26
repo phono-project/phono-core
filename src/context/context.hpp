@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <nlohmann/json.hpp>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -63,7 +64,10 @@ public:
     void truncate_context_ids(int32_t n);
 
     // Cache operations used by ContextManager's automatic reuse path.
-    void retain(int32_t discarded,int32_t retained);
+    // Length of an active window ending at the cursor that starts with this
+    // entire cache, or zero if a new window must be selected.
+    int snapshot_window(std::span<const int32_t> ids, const core::CoreConfig& cfg) const;
+    void retain(int32_t discarded, int32_t retained);
     void shift_cached_tokens(int32_t discarded, int32_t retained);
 
     // Resets this context to a fresh, unused state: zeroes its slice of the
