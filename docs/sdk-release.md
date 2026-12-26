@@ -68,6 +68,19 @@ Use extracted roots. Verify archive provenance and SHA-256 before installation. 
 
 Use phono_encoder_create for offline conversion or phono_encoder_from_engine to share immutable tables. Each encoder owns its execution state. Serialize calls per handle. The first 12 stages reconstruct KV and the last four refine V. Boundary B indexes the visible suffix of the full word. Never re-encode a suffix in isolation.
 
+### 候选合并 / Candidate policy
+
+phono_candidates_rank accepts policy 1.0 JSON. Pass only enabled sources. The array defines tie priority. Supply hits in deterministic source order. Use an effect key that includes consumption and remaining composition. The module groups equal text and effect, adds each source weight once, compares minimum rank per source in priority order, then preserves first occurrence. Every evidence record retains its own action. The caller decides which actions are deletable.
+
+```json
+{"policy_version":"1.0","sources":[
+  {"id":"user","weight":30,"hits":[{"text":"北京","effect":"all","rank":0,"action":"record-7"}]},
+  {"id":"model","weight":100,"hits":[{"text":"北京","effect":"all","rank":1,"action":"beam-1"}]},
+  {"id":"english","weight":10,"hits":[]},
+  {"id":"native","weight":0,"hits":[]}
+]}
+```
+
 ## 构建与验证 / Build and verify
 
 所有平台使用同一个 Pixi 入口和对应的原生 CMake preset。Linux x86_64 / ARM64 锁定 GCC 13.3.0 与 glibc 2.28 sysroot；macOS 使用所选 Xcode 的工具链，Windows 使用 MSVC。Linux 配置脚本检查工具链版本，清理 Conda 的 `LDFLAGS`，并以构建目录中的独立 GCC specs 去除工具链隐式 RPATH，不修改已安装的编译器。

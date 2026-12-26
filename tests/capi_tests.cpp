@@ -91,6 +91,17 @@ void test_tokenizer_rejects_null_engine() {
 }  // namespace
 
 int main() {
+    char* ranked=nullptr;
+    const char* request=R"({"policy_version":"1.0","sources":[
+        {"id":"user","weight":30,"hits":[{"text":"b","effect":"all","rank":2,"action":1},{"text":"b","effect":"all","rank":1,"action":2},{"text":"a","effect":"partial","rank":0,"action":3}]},
+        {"id":"model","weight":100,"hits":[{"text":"a","effect":"all","rank":0,"action":4},{"text":"b","effect":"all","rank":1,"action":5}]}]})";
+    check(phono_candidates_rank(request,&ranked)==PHONO_OK,"candidate ranking");
+    std::string result(ranked);
+    phono_free(ranked);
+    check(result.find(R"("score":130)")<result.find(R"("score":100)") &&
+          result.find(R"("score":30)")!=std::string::npos &&
+          result.find(R"("action":2)")!=std::string::npos,"deduplication and evidence");
+    check(phono_candidates_rank(R"({"policy_version":"1.0","sources":[{"id":"a","weight":-1,"hits":[]}]})",&ranked)==PHONO_INVALID_ARGUMENT && !ranked,"negative policy weight");
     if(auto root=std::getenv("PHONO_TEST_MODEL_DIR")){
         phono_engine* engine=nullptr;
         check(phono_engine_create(root,kEngineConfig,&engine)==PHONO_OK,"model load");

@@ -16,6 +16,7 @@
 #include <nlohmann/json.hpp>
 
 #include "core/config.hpp"
+#include "core/candidates.hpp"
 #include "engine/inference_engine.hpp"
 
 namespace {
@@ -640,5 +641,20 @@ phono_status phono_encoder_from_engine(const phono_engine* engine, phono_encoder
     } catch (const std::exception& ex) {
         set_last_error(ex.what());
         return PHONO_MODEL_ERROR;
+    }
+}
+
+phono_status phono_candidates_rank(const char* request, char** out) {
+    if (!out)
+        return PHONO_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (!request)
+        return PHONO_INVALID_ARGUMENT;
+    try {
+        *out = copy_string(phono::core::rank_candidates(nlohmann::json::parse(request)).dump());
+        return *out ? PHONO_OK : PHONO_MODEL_ERROR;
+    } catch (const std::exception&) {
+        set_last_error("invalid candidate policy or evidence");
+        return PHONO_INVALID_ARGUMENT;
     }
 }

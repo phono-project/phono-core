@@ -162,6 +162,9 @@ PHONO_API phono_status phono_session_generate(phono_session* session, phono_cont
                                               phono_cancel_fn cancel, void* cancel_user_data,
                                               phono_generate_result* out_result);
 
+// Policy 1.0. The caller owns the returned JSON and frees it with phono_free.
+PHONO_API phono_status phono_candidates_rank(const char* request_json, char** out_json);
+
 // ------ misc ------
 PHONO_API void phono_generate_result_free(phono_generate_result* result);
 PHONO_API void phono_free(void* ptr);

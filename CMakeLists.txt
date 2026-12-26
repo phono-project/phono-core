@@ -253,6 +253,7 @@ set(PHONO_RUNTIME_OUTPUT_DIR "${CMAKE_BINARY_DIR}/bin" CACHE PATH
 # ═══════════════════════════════════════════════════════════════════════
 set(PHONO_CORE_SOURCES
     src/core/config.cpp
+    src/core/candidates.cpp
     src/core/tokenizer.cpp
     src/core/text_normalizer.cpp
     src/core/pinyin_normalizer.cpp
