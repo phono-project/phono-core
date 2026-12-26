@@ -30,13 +30,10 @@ assert (
     )
     == 0
 )
-assert (
-    length.value
-    == 4
-    * json.loads((model / "manifest.json").read_text())["model"]["term_codec"][
-        "bytes_per_token"
-    ]
-)
+codec = json.loads((model / "manifest.json").read_text(encoding="utf-8"))["model"][
+    "term_codec"
+]
+assert length.value == 4 * codec["bytes_per_token"]
 lib.phono_encoder_destroy(handle)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
@@ -51,9 +48,6 @@ with tempfile.TemporaryDirectory() as temp:
     )
     conn.commit()
     conn.close()
-    codec = json.loads((model / "manifest.json").read_text(encoding="utf8"))["model"][
-        "term_codec"
-    ]
     manifest = dict(
         kind="dictionary",
         format_version="1.0",
@@ -79,13 +73,13 @@ with tempfile.TemporaryDirectory() as temp:
         ),
     )
     path = root / "manifest.json"
-    path.write_text(json.dumps(manifest))
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     subprocess.run(
         [sys.argv[2]], check=True, env=dict(os.environ, PHONO_BOUNDARY_FIXTURE=temp)
     )
     config = json.dumps(dict(schema_version="1.0", dictionaries=[temp])).encode()
     codec["encoding_id"] = "0" * 64
-    path.write_text(json.dumps(manifest))
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     assert lib.phono_engine_create(str(model).encode(), config, c.byref(handle)) == 0
     lib.phono_engine_info_json.restype = c.c_void_p
     ptr = c.c_void_p(lib.phono_engine_info_json(handle))
@@ -94,5 +88,5 @@ with tempfile.TemporaryDirectory() as temp:
     lib.phono_free(ptr)
     lib.phono_engine_destroy(handle)
     manifest["files"][0]["sha256"] = "0" * 64
-    path.write_text(json.dumps(manifest))
+    path.write_text(json.dumps(manifest), encoding="utf-8")
     assert lib.phono_engine_create(str(model).encode(), config, c.byref(handle)) == 7
