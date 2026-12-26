@@ -19,7 +19,6 @@ Trie 从每个字符位置枚举所有全拼与简拼词条，形成前向 DAG�
 
 - 模型包含 `segmenter` 且归一化长度不小于 `min_input_chars` 时，使用 Scorer + Trie DAG；
 - 输入长度为 1 或 2 时不调用模型，直接使用 checked FMM；
-- 模型包没有 `segmenter` 时，引擎仍可加载，所有输入使用 checked FMM，并在 `phono_engine_info_json` 的 `diagnostics` 中报告警告；
 - 模型包声明了 `segmenter`、但文件、词表或方法损坏时，引擎加载失败，不静默回退。
 
 checked FMM 使用全局可达性检查：先最小化非法字符数，再按最大匹配规则打破平局，不会因局部最长边而走进本可避免的死路。
@@ -88,23 +87,11 @@ checked FMM 使用全局可达性检查：先最小化非法字符数，再按�
 ```json
 {
   "schema_version":"1.0",
-  "model_version":"v2_2-base-alpha05-w8a8",
-  "model_format_version":"2.2",
+  "model_version":"beta01-rvq96",
+  "model_format_version":"3.0",
   "segmenter":{"available":true,"fallback":null},
   "diagnostics":[]
 }
 ```
 
-模型包 `config.json` 的可选配置如下。`layout` 固定为 `BHWC`；`min_input_chars` 至少为 3：
-
-```json
-"segmenter": {
-  "model_path": "bins/pinyin_segment.pte",
-  "method": "forward",
-  "char_vocab": "vocabs/pinyin_char_vocab.txt",
-  "min_input_chars": 3,
-  "max_input_chars": 512,
-  "layout": "BHWC",
-  "quantization": "none"
-}
-```
+模型 3.0 在 manifest.json 中绑定 bins/pinyin_segment.pte 和 vocabs/pinyin_char_vocab.txt，使用 F32 BHWC，范围 3–512。

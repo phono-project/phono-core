@@ -1,43 +1,16 @@
-# Architecture
+# Runtime and model contract
 
-## Overview
+## Resources and execution
 
-The inference engine is composed of two models:
+SDK 0.2 accepts extracted model 3.0, program contract 2.0 and dictionary 1.0. The manifest defines vocabulary sizes, dimensions, windows, KV slots, codebooks and retrieval budgets. The loader checks file digests, tensors and PTE methods. ET runs the backbone and term encoder. Native code handles F32 lookup, rotary positions, sparse W8A8 projection, RVQ and search. Segmentation keeps its separate BHWC graph contract.
 
-- The pre model exposes pre_model_pass1 for incremental causal prefill, pre_model_cross_kv for batch-one pre-RoPE cross-KV projection, and pre_model_pass2 for B-wide generation over the broadcast cross-KV. Its self-KV shape is [layers, 2, B, pre_max_seqlen, heads, head_dim].
-- The post model encodes pinyin into hidden states and a bounded candidate-ID table. The runtime removes padding, evaluates lm_head only for real candidates, and maps sparse columns back to Chinese-vocabulary IDs. Input length is bounded by post_model.max_seqlen in config.json.
+Dictionary rows carry a surface, full reading and nullable codes. The encoding ID binds the term graph, shared embeddings, vocabularies, codebooks and codec layout. Incompatible dictionaries are skipped with diagnostics. Reload snapshots after editing. Encode the entire word and select uncommitted positions on boundary hits. In memory, length buckets use mixed-radix character/reading pairs and byte widths derived from each bucket's row count.
 
-## Stateless Session and Context Slots
+## Sessions and history
 
-InferenceSession is stateless: the session stores no conversation state, and all state lives in the context slot that the caller passes explicitly. The session never binds a context at construction time; every context-dependent method (fill, replace_context, generate) takes the context as a parameter. This has two benefits: a single session can drive any number of context slots, which simplifies multi-session reuse and switching, and the C call convention can be designed around opaque handles plus explicit slots without coupling context lifetimes into the session.
+Use sessions on one engine serially. Each context holds one unconditional cache shaped [self slots, 2, 1, window, heads, head width]. BOS occupies position zero. Fill returns pre-RoPE K and raw V. Reads rotate K in temporary storage. Append computes only new IDs. Replacement reuses the common prefix and shortening truncates it. Overflow preserves BOS and reduces the resulting history to max_history_length minus slack_interval. At exactly the cap this happens before generation. Retained deeper states still reflect evicted tokens, so sliding can differ from a fresh fill of the suffix.
 
-Each context slot holds three things:
-
-- a view of the pre-model self-attention KV cache (B-wide), pointing into the ContextManager's contiguous buffers;
-- the committed text's context-vocabulary id sequence (BOS excluded);
-- two cursors: history_seqlen is the committed strictly-causal history length (BOS included), and current_seqlen is the next writable cache position.
-
-fill and replace_context modify both history_seqlen and current_seqlen; generate only advances current_seqlen and never changes history_seqlen. The cache positions written during generation are temporary, and the finally committed candidate is solidified into the history by fill.
-
-## Incremental Fill
-
-fill incrementally pre-fills newly committed strictly-causal history: when the incoming ids share a common prefix with the current history, only the new range runs pre_model_pass1 and beam zero's new slice is copied to the other beams. When the history would exceed the soft cap max_history_length, a left-shift window is applied: the oldest history tokens are dropped and the committed history is truncated to max_history_length minus slack_interval, always keeping the first BOS as the attention sink, then the new content is appended. replace_context handles three cases: an identical snapshot is reused directly; when history is a common prefix of the target, an incremental fill is performed; and divergent input is rebuilt from BOS.
-
-## Generation and the Context Window
-
-The generate flow is:
-
-1. if the caller supplies a full context, replace_context first solidifies the target context into the slot;
-2. if the history length has reached max_history_length, truncate it to max_history_length minus slack_interval, keeping BOS;
-3. validate that the pinyin window does not exceed max_pinyin_length and that the generation positions stay below the pre model's hard cap;
-4. run the post model to encode the pinyin, then perform B-way beam search token by token, reading the strictly causal history and the post-model cross-attention at each step;
-5. return each beam's score, candidate ids and decoded text.
-
-The values of max_history_length and max_pinyin_length must satisfy max_history_length < max_context_length - max_pinyin_length, otherwise the committed text could overflow before reaching the pre-model cache limit. The constraint is enforced at core_config parse time and reported as an error enum when violated.
-
-## Cancellation and Cursor Rollback
-
-generate checks the abort state through a callback-plus-context-pointer: the caller passes a boolean-returning callback and an opaque context pointer, and generate polls the callback between steps. When the callback returns true, generate returns the Cancelled error and rolls back the generation cursor, restoring current_seqlen to history_seqlen so the context returns to the consistent "committed history only" state. Interruption does not rewind the whole KV cache; the temporary state left in the generation positions is overwritten by the next generate or fill. This design lets an interrupted generate resume from the committed history without clearing the cache.
+Generation reads BOS through the penultimate committed character and evaluates the final one with cross attention. Empty history starts with BOS. Pinyin and term memories start at position one and queries at zero. Session beam_size defaults to 3 and accepts 1–256. Each step runs chunks of up to lanes paths, ignores padded rows and ranks all expansions together. Speculative KV is private to the call. Cancellation is checked between batches and preserves successful fills. The engine getter reports the default width and the session getter the configured width.
 
 ## Context Slot Management
 

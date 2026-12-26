@@ -86,23 +86,11 @@ Segmentation response (also allocated on `PHONO_INVALID_PINYIN` when possible):
 ```json
 {
   "schema_version":"1.0",
-  "model_version":"v2_2-base-alpha05-w8a8",
-  "model_format_version":"2.2",
+  "model_version":"beta01-rvq96",
+  "model_format_version":"3.0",
   "segmenter":{"available":true,"fallback":null},
   "diagnostics":[]
 }
 ```
 
-The optional package `config.json` section is below. `layout` is fixed to `BHWC`, and `min_input_chars` is at least three:
-
-```json
-"segmenter": {
-  "model_path": "bins/pinyin_segment.pte",
-  "method": "forward",
-  "char_vocab": "vocabs/pinyin_char_vocab.txt",
-  "min_input_chars": 3,
-  "max_input_chars": 512,
-  "layout": "BHWC",
-  "quantization": "none"
-}
-```
+Model 3.0 binds bins/pinyin_segment.pte and vocabs/pinyin_char_vocab.txt in manifest.json, using F32 BHWC and a 3–512 character range.

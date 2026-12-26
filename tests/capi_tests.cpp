@@ -58,12 +58,6 @@ void test_engine_rejects_null_arguments() {
 
 // With a valid engine we can also exercise the core_config validation path.
 void test_core_config_error_surfaces() {
-    // Create a minimal package: config.json + tiny vocab files are enough to
-    // construct an engine? No — the engine loads ExecuTorch .pte modules, so
-    // without a real model we can only reach the parse step through a failed
-    // engine creation. Here we instead verify the JSON string is accepted by
-    // phono_context_manager_create only when the engine exists; with a null
-    // engine the argument is rejected up front.
     phono_context_manager* manager = nullptr;
     check(phono_context_manager_create(nullptr, "{}", 1, &manager) == PHONO_INVALID_ARGUMENT,
           "null engine should yield invalid_argument");
@@ -97,6 +91,18 @@ void test_tokenizer_rejects_null_engine() {
 }  // namespace
 
 int main() {
+    if(auto root=std::getenv("PHONO_TEST_MODEL_DIR")){
+        phono_engine* engine=nullptr;
+        check(phono_engine_create(root,kEngineConfig,&engine)==PHONO_OK,"model load");
+        phono_encoder* encoder=nullptr;
+        check(phono_encoder_from_engine(engine,&encoder)==PHONO_OK,"shared codec");
+        phono_engine_destroy(engine);
+        uint8_t data[96]; size_t length=0;
+        check(phono_encoder_encode(encoder,"北京大学","bei jing da xue",data,sizeof data,&length)==PHONO_OK && length==48,"full encoding");
+        check(phono_encoder_encode(encoder,"北京大学","b j d x",data,sizeof data,&length)==PHONO_INVALID_ARGUMENT && !length,"abbreviation rejected");
+        check(phono_encoder_encode(encoder,"北京大学","bei jing da xue",data,47,&length)==PHONO_INVALID_ARGUMENT,"capacity");
+        phono_encoder_destroy(encoder);
+    }
     test_error_name_mapping();
     test_engine_rejects_missing_package();
     test_engine_rejects_null_arguments();

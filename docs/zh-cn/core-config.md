@@ -52,7 +52,7 @@
   "slack_interval": 8,
   "min_accept_context": 8,
   "max_context_length": 127,
-  "max_history_length": 94,
+  "max_history_length": 56,
   "max_pinyin_length": 32,
   "trial_ratio": 0.25,
   "decay_alpha": 0.5,
@@ -62,11 +62,11 @@
 
 | 字段 | 约束 | 缺省值 |
 | --- | --- | --- |
-| `beam_size` | 等于 pre pass-2 的 batch size | 模型 batch size |
+| `beam_size` | 1 到 256 的整数，独立于 ET 单批宽度 | 3 |
 | `slack_interval` | `0 <= value < max_history_length` | 最大为 8 |
 | `min_accept_context` | 大于零 | 8 |
 | `max_context_length` | 不超过 `pre_model.max_seqlen - 1` | 该上限 |
-| `max_history_length` | 小于 `max_context_length - max_pinyin_length` | 最大合法值 |
+| `max_history_length` | 小于 `max_context_length - max_pinyin_length` | 56，模型容量不足时取最大合法值 |
 | `max_pinyin_length` | `1..post_model.max_seqlen` | post 模型上限 |
 | `trial_ratio` | `(0,1]` | 0.25 |
 | `decay_alpha` | 非负 | 0.5 |
@@ -74,4 +74,4 @@
 
 除 `schema_version` 外的字段可以省略并使用模型推导值。`N`、`T` 等旧键名不再生效。
 
-历史窗口采用保留 BOS 的左移机制：到达 `max_history_length` 时丢弃最旧 token，缩到 `max_history_length - slack_interval`。超出模型限制时，C++ 返回 `CoreConfigError`，C ABI 返回 `PHONO_CONFIG_ERROR`，详细原因可通过 `phono_last_error_message` 获取。
+默认窗口为 **56 → 48**，BOS 单独保留。恰好填满 56 个历史 token 时，在下一次生成前左移 8 个位置。追加后超过 56 时立即保留最新 48 个 token。显式设置的合法窗口仍然生效。超出模型限制时，C++ 返回 `CoreConfigError`，C ABI 返回 `PHONO_CONFIG_ERROR`，详细原因可通过 `phono_last_error_message` 获取。

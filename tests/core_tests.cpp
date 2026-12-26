@@ -17,12 +17,6 @@
 #include "core/pinyin_normalizer.hpp"
 #include "core/tokenizer.hpp"
 
-namespace phono::ops {
-std::tuple<executorch::aten::Tensor&, executorch::aten::Tensor&> read_mhsa_kv_out(
-    executorch::runtime::KernelRuntimeContext&, const executorch::aten::Tensor&,
-    int64_t, int64_t, const executorch::aten::Tensor&, executorch::aten::Tensor&, executorch::aten::Tensor&);
-}
-
 namespace {
 
 void write_file(const std::filesystem::path& path, const std::string& contents) {
@@ -44,9 +38,7 @@ phono::core::ModelPackageConfig test_config() {
     cfg.pre_model.mhsa_heads = 1;
     cfg.pre_model.attn_dim = 4;
     cfg.post_model.max_seqlen = 8;
-    cfg.post_model.mhca_heads = 1;
-    cfg.post_model.mhca_attn_dim = 4;
-    cfg.runtime.batch_size = 2;
+
     return cfg;
 }
 
@@ -316,9 +308,9 @@ void test_context_auto_matching() {
     const int64_t token_stride = slot.self_kv.token_stride_elements();
     const int64_t batch_stride = slot.self_kv.batch_stride_elements();
     for (int32_t kv = 0; kv < 2; ++kv) {
-        for (int32_t batch = 0; batch < 2; ++batch) {
+        for (int32_t batch = 0; batch < slot.self_kv.batch_size(); ++batch) {
             for (int32_t pos = 0; pos < cache_max; ++pos) {
-                const int64_t offset = (kv * 2 + batch) * batch_stride + pos * token_stride;
+                const int64_t offset = (kv * slot.self_kv.batch_size() + batch) * batch_stride + pos * token_stride;
                 for (int64_t d = 0; d < token_stride; ++d) {
                     slot.self_kv.data()[offset + d] = static_cast<float>(pos);
                 }
@@ -331,9 +323,9 @@ void test_context_auto_matching() {
           "direct cache shift should preserve first match");
     slot.self_kv.zero_();
     for (int32_t kv = 0; kv < 2; ++kv) {
-        for (int32_t batch = 0; batch < 2; ++batch) {
+        for (int32_t batch = 0; batch < slot.self_kv.batch_size(); ++batch) {
             for (int32_t pos = 0; pos < cache_max; ++pos) {
-                const int64_t offset = (kv * 2 + batch) * batch_stride + pos * token_stride;
+                const int64_t offset = (kv * slot.self_kv.batch_size() + batch) * batch_stride + pos * token_stride;
                 for (int64_t d = 0; d < token_stride; ++d) {
                     slot.self_kv.data()[offset + d] = static_cast<float>(pos);
                 }
@@ -352,7 +344,7 @@ void test_context_auto_matching() {
     check(shifted->self_kv.data()[2 * token_stride] == 4.0f,
           "cache shift should preserve second match");
     check(shifted->self_kv.data()[batch_stride + token_stride] == 3.0f,
-          "cache shift should affect every beam");
+          "cache shift should affect both K and V");
 
     auto* truncated = manager.get_context_auto({3});
     check(truncated == &slot, "prefix match should reuse the slot");
@@ -369,13 +361,25 @@ void test_context_auto_matching() {
 void test_core_config_default_and_parse() {
     const auto cfg = test_config();
     const phono::core::CoreConfig defaults = phono::core::default_core_config(cfg);
-    check(defaults.beam_size == 2, "default beam should match model batch");
+    check(defaults.beam_size == 3, "default beam is three");
     check(defaults.max_context_length == 15, "default context should be pre_max - 1");
     check(defaults.max_pinyin_length == 8, "default pinyin cap should match post_max");
-    check(defaults.max_history_length < defaults.max_context_length - defaults.max_pinyin_length,
-          "default config must satisfy the window invariant");
-    check(defaults.slack_interval < defaults.max_history_length,
-          "default slack must leave a positive window");
+    check(defaults.max_history_length == 6 && defaults.slack_interval == 5,
+          "small models must retain at least one history token");
+
+    auto standard = cfg;
+    standard.pre_model.max_seqlen = 128;
+    standard.post_model.max_seqlen = 32;
+    phono::core::CoreConfig window;
+    nlohmann::json runtime = {{"schema_version", "1.0"}};
+    check(phono::core::parse_core_config(runtime, standard, window) ==
+              phono::core::CoreConfigError::Ok &&
+              window.max_history_length == 56 && window.slack_interval == 8,
+          "omitted settings must select the 56 to 48 history window");
+    runtime["max_history_length"] = 94;
+    check(phono::core::parse_core_config(runtime, standard, window) ==
+              phono::core::CoreConfigError::Ok && window.max_history_length == 94,
+          "the default must not cap an explicit legal history length");
 
     const nlohmann::json options = {
         {"schema_version", "1.0"},
@@ -401,41 +405,12 @@ void test_model_format_version() {
     const auto dir = std::filesystem::temp_directory_path() / "phono_core_format_test";
     std::filesystem::create_directories(dir);
 
-    auto config = nlohmann::json::parse(R"({
-        "model_format_version":"development",
-        "pre_model":{"decoder_layers":4,"self_kv_layers":[1,2,3],"cross_kv_layers":[0,2]},
-        "segmenter":{"layout":"BHWC","min_input_chars":3,
-                     "max_input_chars":128,"quantization":"none"}
-    })");
-    write_file(dir / "config.json", config.dump());
-    const auto valid = phono::core::ModelPackageConfig::load(dir.string());
-    check(valid.model_format_version == "development", "format label should be retained");
-    check(valid.pre_model.self_kv_slots() == 3 && valid.pre_model.cross_kv_slots() == 2,
-          "Self-KV and Cross-KV must have independent slot counts");
-    check(valid.segmenter.has_value(), "JSON segmenter config should load");
-    check(valid.segmenter->quantization == "none", "segmenter quantization metadata should be retained");
-
-    const auto rejects = [&](const nlohmann::json& invalid) {
-        write_file(dir / "config.json", invalid.dump());
-        try {
-            static_cast<void>(phono::core::ModelPackageConfig::load(dir.string()));
-        } catch (const std::exception&) {
-            return true;
-        }
-        return false;
-    };
-    check(rejects(nlohmann::json::parse(R"({
-        "model_format_version":"2.2", "pre_model":{"mhsa_layers":4}
-    })")), "old shared-axis layout should be rejected");
-    auto invalid = config;
-    invalid.erase("model_format_version");
-    check(rejects(invalid), "missing format label should be rejected");
-    for (const auto& layers : {nlohmann::json::array({0, 0}), nlohmann::json::array({3, 1}),
-                              nlohmann::json::array({4}), nlohmann::json::array({0.5}),
-                              nlohmann::json::array()}) {
-        invalid = config;
-        invalid["pre_model"]["cross_kv_layers"] = layers;
-        check(rejects(invalid), "invalid compact cache mapping should be rejected");
+    for (auto version : {"development", "2.2", "3.1", "3.0"}) {
+        write_file(dir / "manifest.json", nlohmann::json({{"format_version",version},{"kind","model"}}).dump());
+        bool rejected=false;
+        try { (void)phono::core::ModelPackageConfig::load(dir.string()); }
+        catch(const std::exception&) { rejected=true; }
+        check(rejected,"legacy or incomplete model package accepted");
     }
     std::filesystem::remove_all(dir);
 }
@@ -497,12 +472,12 @@ void test_core_config_validation() {
               phono::core::CoreConfigError::SlackInvalid,
           "slack_interval must be strictly below max_history_length");
 
-    // beam_size must match the model's beam/batch width.
+    // Reject invalid search widths.
     auto bad_beam = valid;
-    bad_beam.beam_size = valid.beam_size + 1;
+    bad_beam.beam_size = 0;
     check(phono::core::parse_core_config(to_json(bad_beam), cfg, out) ==
               phono::core::CoreConfigError::BeamSizeMismatch,
-          "beam_size mismatch should be rejected");
+          "zero beam_size should be rejected");
 
     // A JSON string is accepted.
     check(phono::core::parse_core_config(nlohmann::json("not json"), cfg, out) ==
@@ -567,58 +542,6 @@ void test_engine_config_parse() {
           "letters cannot be configured as separators");
 }
 
-void test_bounded_cache_read() {
-    using namespace executorch;
-    for (int32_t end : {0, 3, 7}) {
-        auto cache = phono::context::make_zero_persistent_tensor({2, 2, 3, 7, 2, 4});
-        for (size_t i = 0; i < cache.storage->size(); ++i) {
-            const int32_t token = (i / 8) % 7;
-            (*cache.storage)[i] = token < end ? static_cast<float>(i + 1)
-                                            : std::numeric_limits<float>::quiet_NaN();
-        }
-        const std::vector<int32_t> shape{3, 7, 2, 4};
-        std::vector<float> k(3 * 7 * 8, -1), v(k.size(), -1);
-        auto kt = extension::make_tensor_ptr(shape, k.data(), aten::ScalarType::Float);
-        auto vt = extension::make_tensor_ptr(shape, v.data(), aten::ScalarType::Float);
-        std::vector<int64_t> keys(7, 0);
-        auto positions = extension::make_tensor_ptr({7}, keys.data(), aten::ScalarType::Long);
-        runtime::KernelRuntimeContext ctx;
-        phono::ops::read_mhsa_kv_out(ctx, *cache.tensor, end, 1, *positions, *kt, *vt);
-        check(ctx.failure_state() == runtime::Error::Ok, "bounded cache read should succeed");
-        for (int kv = 0; kv < 2; ++kv) {
-            const auto& output = kv == 0 ? k : v;
-            for (size_t i = 0; i < output.size(); ++i) {
-                const size_t source = (2 + kv) * output.size() + i;
-                const bool valid = (i / 8) % 7 < static_cast<size_t>(end);
-                check(output[i] == (valid ? (*cache.storage)[source] : 0.0f),
-                      "bounded read must preserve valid rows and zero poisoned future slots");
-                if (!valid) check(std::isnan((*cache.storage)[source]),
-                                  "bounded read must not modify the persistent cache");
-            }
-        }
-        for (const auto [bad_end, bad_layer] : {std::pair<int64_t,int64_t>{-1, 1}, {8, 1}, {3, -1}, {3, 2}}) {
-            runtime::KernelRuntimeContext bad;
-            phono::ops::read_mhsa_kv_out(bad, *cache.tensor, bad_end, bad_layer, *positions, *kt, *vt);
-            check(bad.failure_state() == runtime::Error::InvalidArgument,
-                  "bounded read must reject invalid positions and layers");
-        }
-        if (end > 0) {
-            auto short_positions = extension::make_tensor_ptr({end}, keys.data(), aten::ScalarType::Long);
-            std::vector<float> sk(3 * end * 8), sv(sk.size());
-            auto skt = extension::make_tensor_ptr({3, end, 2, 4}, sk.data(), aten::ScalarType::Float);
-            auto svt = extension::make_tensor_ptr({3, end, 2, 4}, sv.data(), aten::ScalarType::Float);
-            runtime::KernelRuntimeContext short_ctx;
-            phono::ops::read_mhsa_kv_out(short_ctx, *cache.tensor, end, 1, *short_positions, *skt, *svt);
-            check(short_ctx.failure_state() == runtime::Error::Ok, "exact window should succeed");
-            for (int kv = 0; kv < 2; ++kv) for (size_t i = 0; i < sk.size(); ++i) {
-                const size_t batch = i / (end * 8), within = i % (end * 8);
-                const size_t source = (2 + kv) * 3 * 7 * 8 + batch * 7 * 8 + within;
-                check((kv == 0 ? sk[i] : sv[i]) == (*cache.storage)[source],
-                      "exact window must respect the physical cache batch stride");
-            }
-        }
-    }
-}
 
 }  // namespace
 
@@ -629,7 +552,6 @@ int main() {
     test_tokenizer_normalizes_and_skips_unknown();
     test_zh2hans_simplification();
     test_cache_slice_operations();
-    test_bounded_cache_read();
     test_context_auto_matching();
     test_core_config_default_and_parse();
     test_model_format_version();

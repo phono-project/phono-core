@@ -32,6 +32,7 @@ extern "C" {
 #endif
 
 typedef struct phono_engine phono_engine;
+typedef struct phono_encoder phono_encoder;
 typedef struct phono_context_manager phono_context_manager;
 typedef struct phono_context phono_context;
 typedef struct phono_session phono_session;
@@ -66,6 +67,18 @@ typedef struct phono_generate_result {
     int32_t current_seqlen;
     int32_t history_seqlen;
 } phono_generate_result;
+
+// Independent offline or user dictionary encoder. One caller per handle.
+PHONO_API phono_status phono_encoder_create(const char* root, phono_encoder** out);
+// Reuses immutable F32 tables. The encoder can outlive its parent engine.
+PHONO_API phono_status phono_encoder_from_engine(const phono_engine* engine, phono_encoder** out);
+PHONO_API void phono_encoder_destroy(phono_encoder* encoder);
+// Borrowed until encoder destruction.
+PHONO_API const char* phono_encoder_encoding_id(phono_encoder* encoder);
+// Maximum output bytes for one word in this model.
+PHONO_API size_t phono_encoder_capacity(phono_encoder* encoder);
+// UTF-8 word, space-separated full syllables.
+PHONO_API phono_status phono_encoder_encode(phono_encoder* encoder, const char* word, const char* reading, uint8_t* codes, size_t capacity, size_t* written);
 
 // ------ engine ------
 // Loads a model package directory with a versioned engine_config JSON object.

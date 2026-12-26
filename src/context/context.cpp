@@ -31,17 +31,25 @@ void Context::truncate_context_ids(int32_t n) {
     history_seqlen_ = std::min(history_seqlen_, 1 + n);
 }
 
-void Context::copy_cached_slice_to_all(int32_t start, int32_t length) {
-    self_kv.copy_batch_slice_to_all(0, start, length);
-}
-
 void Context::shift_cached_tokens(int32_t discarded, int32_t retained) {
     for (int32_t batch = 0; batch < self_kv.batch_size(); ++batch) {
         self_kv.shift_batch_tokens(batch, discarded, retained);
     }
 }
 
+// Move ids and raw K/V in lockstep. Position zero is always the original BOS.
+void Context::retain(int32_t discarded, int32_t retained) {
+    if (discarded < 0 || retained < 0 || discarded > ids_len_ - retained)
+        throw std::out_of_range("context retention");
+    if (discarded) {
+        shift_cached_tokens(discarded, retained);
+        std::move(ids_ptr_ + discarded, ids_ptr_ + discarded + retained, ids_ptr_);
+    }
+    truncate_context_ids(retained);
+}
+
 void Context::clear() {
+
     self_kv.zero_();
     ids_len_ = 0;
     current_position_ = 0;
@@ -54,15 +62,15 @@ ContextManager::ContextManager(const core::ModelPackageConfig& cfg, size_t num_c
     if (num_contexts == 0) {
         throw std::invalid_argument("ContextManager: num_contexts must be > 0");
     }
-    const int32_t B = core_config_.beam_size;
+    const int32_t B = 1;
     const int32_t pre_max = cfg.pre_model.max_seqlen;
     const int32_t n = static_cast<int32_t>(num_contexts);
 
     // One contiguous zeroed allocation with the context index as the leading
     // dimension. Every Context is a view into it.
-    stacked_pre_self_kv_ = make_zero_persistent_tensor(
-        {n, cfg.pre_model.self_kv_slots(), 2, B, pre_max, cfg.pre_model.mhsa_heads,
-         cfg.pre_model.self_head_dim()});
+    stacked_pre_self_kv_ =
+        make_zero_persistent_tensor({n, cfg.pre_model.self_kv_slots(), 2, B, pre_max,
+                                     cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
 
     max_ids_ = static_cast<size_t>(core_config_.max_context_length);
     stacked_ids_.assign(num_contexts * max_ids_, 0);
@@ -76,17 +84,16 @@ ContextManager::ContextManager(const core::ModelPackageConfig& cfg, size_t num_c
 }
 
 Context ContextManager::make_context(size_t index) {
-    const int32_t B = core_config_.beam_size;
+    const int32_t B = 1;
     const int32_t pre_max = cfg_.pre_model.max_seqlen;
     const int64_t pre_layers = cfg_.pre_model.self_kv_slots();
     const int64_t pre_heads = cfg_.pre_model.mhsa_heads;
     const int64_t pre_hd = cfg_.pre_model.self_head_dim();
     const int64_t pre_stride = pre_layers * 2 * B * pre_max * pre_heads * pre_hd;
     Context c;
-    c.self_kv = stacked_pre_self_kv_.view(
-        static_cast<int64_t>(index) * pre_stride,
-        {cfg_.pre_model.self_kv_slots(), 2, B, pre_max, cfg_.pre_model.mhsa_heads,
-         cfg_.pre_model.self_head_dim()});
+    c.self_kv = stacked_pre_self_kv_.view(static_cast<int64_t>(index) * pre_stride,
+                                          {cfg_.pre_model.self_kv_slots(), 2, B, pre_max,
+                                           cfg_.pre_model.mhsa_heads, cfg_.pre_model.self_head_dim()});
     c.ids_ptr_ = stacked_ids_.data() + static_cast<int64_t>(index) * static_cast<int64_t>(max_ids_);
     c.ids_capacity_ = static_cast<int32_t>(max_ids_);
     return c;
@@ -118,8 +125,8 @@ Context* ContextManager::get_context_by_full_matching(const std::vector<int32_t>
     return nullptr;
 }
 
-const Context* ContextManager::get_context_by_full_matching(
-    const std::vector<int32_t>& token_ids) const {
+const Context*
+ContextManager::get_context_by_full_matching(const std::vector<int32_t>& token_ids) const {
     for (const auto& ctx : contexts_) {
         const int32_t len = ctx.context_ids_len();
         if (len == static_cast<int32_t>(token_ids.size()) &&
@@ -132,16 +139,16 @@ const Context* ContextManager::get_context_by_full_matching(
 }
 
 size_t ContextManager::trial_capacity() const {
-    const size_t capacity = static_cast<size_t>(std::ceil(
-        static_cast<double>(contexts_.size()) * core_config_.trial_ratio));
+    const size_t capacity =
+        static_cast<size_t>(std::ceil(static_cast<double>(contexts_.size()) * core_config_.trial_ratio));
     return std::max<size_t>(1, std::min(capacity, contexts_.size()));
 }
 
 double ContextManager::slot_value(size_t index) const {
-    const double length = static_cast<double>(
-        std::max<int32_t>(1, contexts_[index].context_ids_len()));
-    const double age = std::chrono::duration<double>(  // second
-        std::chrono::steady_clock::now() - last_access_[index]).count();
+    const double length = static_cast<double>(std::max<int32_t>(1, contexts_[index].context_ids_len()));
+    const double age = std::chrono::duration<double>( // second
+                           std::chrono::steady_clock::now() - last_access_[index])
+                           .count();
     return std::pow(length, core_config_.decay_alpha) * std::exp(-core_config_.decay_lambda * age);
 }
 
@@ -164,7 +171,8 @@ size_t ContextManager::weakest_slot(bool trial_only, size_t excluded) const {
 void ContextManager::touch_slot(size_t index, bool promote) {
     if (promote && !protected_slots_[index]) {
         size_t protected_count = 0;
-        for (bool is_protected : protected_slots_) protected_count += is_protected ? 1 : 0;
+        for (bool is_protected : protected_slots_)
+            protected_count += is_protected ? 1 : 0;
         const size_t protected_capacity = contexts_.size() - trial_capacity();
         if (protected_capacity > 0 && protected_count >= protected_capacity) {
             size_t demoted = contexts_.size();
@@ -182,7 +190,8 @@ void ContextManager::touch_slot(size_t index, bool promote) {
                 protected_slots_[demoted] = false;
             }
         }
-        if (protected_capacity > 0) protected_slots_[index] = true;
+        if (protected_capacity > 0)
+            protected_slots_[index] = true;
     }
     last_access_[index] = std::chrono::steady_clock::now();
 }
@@ -281,11 +290,7 @@ Context* ContextManager::get_context_auto(const std::vector<int32_t>& token_ids)
     if (best.slot >= 0) {
         selected = static_cast<size_t>(best.slot);
         Context& ctx = contexts_[selected];
-        ctx.shift_cached_tokens(best.offset, best.length);
-        ctx.truncate_context_ids(0);
-        ctx.append_context_ids(target_ids.data(), best.length);
-        ctx.set_history_seqlen(1 + best.length);
-        ctx.set_current_position(1 + best.length);
+        ctx.retain(best.offset, best.length);
         touch_slot(selected, true);
     } else {
         selected = choose_replacement_slot();
@@ -297,4 +302,4 @@ Context* ContextManager::get_context_auto(const std::vector<int32_t>& token_ids)
     return &contexts_[selected];
 }
 
-}  // namespace phono::context
+} // namespace phono::context

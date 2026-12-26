@@ -146,71 +146,8 @@ void run(const Options& options) {
     std::cout << "# model_version=" << cfg.model_version << '\n'
               << "# load_ms=" << std::fixed << std::setprecision(3) << load_ms << '\n'
               << "# peak_rss_kib_after_load=" << peak_rss_kib() << '\n'
-              << "# pre_pass1_batch=" << engine->pre_pass1_batch_size() << '\n'
-              << "# pre_pass2_batch=" << engine->pre_pass2_batch_size() << '\n'
               << "# beam_size=" << core.beam_size << '\n'
               << "benchmark,history_length,sequence_length,samples,mean_us,p50_us,p90_us,min_us,max_us\n";
-
-    const std::vector<int32_t> sequence_lengths = {1, 2, 4, 8, 16, 32};
-    for (int32_t length : sequence_lengths) {
-        const std::vector<int32_t> pinyin = pinyin_prefix(tokenizer, length);
-        phono::engine::PostModelOutput output;
-        const Statistics stats = measure(
-            options.warmups, options.iterations, []() {}, [&]() {
-                require_ok(engine->run_post_model(pinyin, output), "post_model");
-            });
-        print_result("post_model", 0, length, options.iterations, stats);
-    }
-
-    for (int32_t length : sequence_lengths) {
-        const std::vector<int32_t> pinyin = pinyin_prefix(tokenizer, length);
-        phono::engine::PostModelOutput post;
-        require_ok(engine->run_post_model(pinyin, post), "post_model setup");
-        phono::engine::CrossKvOutput output;
-        const Statistics stats = measure(
-            options.warmups, options.iterations, []() {}, [&]() {
-                require_ok(engine->run_pre_cross_kv(post, output), "pre_model_cross_kv");
-            });
-        print_result("pre_model_cross_kv", 0, length, options.iterations, stats);
-    }
-
-    const int32_t pre1_batch = engine->pre_pass1_batch_size();
-    if (pre1_batch <= 0) throw std::runtime_error("pre pass1 has no fixed representative batch");
-    phono::context::PersistentTensor pre1_cache = phono::context::make_zero_persistent_tensor(
-        {cfg.pre_model.self_kv_slots(), 2, pre1_batch, cfg.pre_model.max_seqlen,
-         cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
-    for (int32_t length : std::vector<int32_t>{1, 2, 8, 32, 64}) {
-        std::vector<int32_t> input(static_cast<size_t>(pre1_batch) * length, context_id);
-        const Statistics stats = measure(
-            options.warmups, options.iterations, [&]() { pre1_cache.zero_(); }, [&]() {
-                require_ok(engine->run_pre_pass1(input, pre1_cache, 0, pre1_batch),
-                           "pre_model_pass1");
-            });
-        print_result("pre_model_pass1", 0, length, options.iterations, stats);
-    }
-
-    const int32_t pre2_batch = engine->pre_pass2_batch_size();
-    if (pre2_batch <= 0) throw std::runtime_error("pre pass2 has no fixed representative batch");
-    phono::context::PersistentTensor pre2_cache = phono::context::make_zero_persistent_tensor(
-        {cfg.pre_model.self_kv_slots(), 2, pre2_batch, cfg.pre_model.max_seqlen,
-         cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
-    for (int32_t length : sequence_lengths) {
-        const std::vector<int32_t> pinyin = pinyin_prefix(tokenizer, length);
-        phono::engine::PostModelOutput post;
-        require_ok(engine->run_post_model(pinyin, post), "post_model setup");
-        phono::engine::CrossKvOutput cross_kv;
-        require_ok(engine->run_pre_cross_kv(post, cross_kv), "pre cross-KV setup");
-        phono::engine::DecoderModelOutput output;
-        const std::vector<int32_t> input(static_cast<size_t>(pre2_batch), context_id);
-        const std::vector<int32_t> positions(static_cast<size_t>(pre2_batch), 0);
-        const Statistics stats = measure(
-            options.warmups, options.iterations, [&]() { pre2_cache.zero_(); }, [&]() {
-                require_ok(engine->run_pre_pass2(
-                               input, pre2_cache, positions, post, cross_kv, 0, output),
-                           "pre_model_pass2");
-            });
-        print_result("pre_model_pass2", 0, length, options.iterations, stats);
-    }
 
     phono::context::PersistentTensor cache_microbenchmark =
         phono::context::make_zero_persistent_tensor(
@@ -250,7 +187,12 @@ void run(const Options& options) {
         options.warmups, options.iterations, []() {},
         [&]() { require_ok(session.reset(context), "session reset"); });
     print_result("session_reset", 0, 0, options.iterations, reset_stats);
-    for (int32_t history_length : std::vector<int32_t>{0, 16, 30, 64}) {
+    const int32_t retained = core.max_history_length - core.slack_interval;
+    std::vector<int32_t> lengths{0, 16, 30, retained};
+    std::sort(lengths.begin(), lengths.end());
+    lengths.erase(std::unique(lengths.begin(), lengths.end()), lengths.end());
+    for (int32_t history_length : lengths) {
+        if (history_length >= core.max_history_length) continue;
         const std::vector<int32_t> history(static_cast<size_t>(history_length), context_id);
         for (int32_t pinyin_length : std::vector<int32_t>{1, 2, 4, 8, 16, 30}) {
             const std::vector<int32_t> pinyin = pinyin_prefix(tokenizer, pinyin_length);

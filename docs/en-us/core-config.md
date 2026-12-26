@@ -55,7 +55,7 @@ loading; it does not remove operators or dtypes from the compiled library.
   "slack_interval": 8,
   "min_accept_context": 8,
   "max_context_length": 127,
-  "max_history_length": 94,
+  "max_history_length": 56,
   "max_pinyin_length": 32,
   "trial_ratio": 0.25,
   "decay_alpha": 0.5,
@@ -65,11 +65,11 @@ loading; it does not remove operators or dtypes from the compiled library.
 
 | Key | Constraint | Default when omitted |
 | --- | --- | --- |
-| `beam_size` | Equals the pre pass-2 batch size | Model batch size |
+| `beam_size` | Integer from 1 to 256, independent of ET lanes | 3 |
 | `slack_interval` | `0 <= value < max_history_length` | Up to 8 |
 | `min_accept_context` | Greater than zero | 8 |
 | `max_context_length` | At most `pre_model.max_seqlen - 1` | That maximum |
-| `max_history_length` | Less than `max_context_length - max_pinyin_length` | Largest legal value |
+| `max_history_length` | Less than `max_context_length - max_pinyin_length` | 56, reduced to fit smaller models |
 | `max_pinyin_length` | `1..post_model.max_seqlen` | Post-model maximum |
 | `trial_ratio` | `(0,1]` | 0.25 |
 | `decay_alpha` | Non-negative | 0.5 |
@@ -77,4 +77,4 @@ loading; it does not remove operators or dtypes from the compiled library.
 
 Fields other than `schema_version` may be omitted and use model-derived defaults. Unknown legacy names such as `N` and `T` have no effect.
 
-The history is a BOS-preserving left-shift window. When it reaches `max_history_length`, old tokens are discarded down to `max_history_length - slack_interval`. Violating a model limit returns `CoreConfigError` in C++ or `PHONO_CONFIG_ERROR` in C, with detail in `phono_last_error_message`.
+The default **56 → 48** window counts committed tokens and preserves BOS separately. At exactly 56 tokens the window shifts by 8 before the next generation. An append beyond 56 immediately retains the newest 48 tokens. Explicit valid overrides still apply. Violating a model limit returns `CoreConfigError` in C++ or `PHONO_CONFIG_ERROR` in C, with detail in `phono_last_error_message`.

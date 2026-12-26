@@ -35,9 +35,9 @@ public:
     Context(Context&&) noexcept = default;
     Context& operator=(Context&&) noexcept = default;
 
-    // KV-cache view into the ContextManager's stacked buffer. The .pte graph
-    // writes it in place; the B dimension is batch_size / beam_size.
+    // One clean pre-RoPE history per slot. Speculative beams never write here.
     PersistentTensor self_kv;
+    bool has_history() const {return history_seqlen_==ids_len_+1;}
 
     // Tokenizer-id sequence of the cached context text (BOS is not stored).
     // The pointer refers to the manager's stacked ids buffer.
@@ -63,7 +63,7 @@ public:
     void truncate_context_ids(int32_t n);
 
     // Cache operations used by ContextManager's automatic reuse path.
-    void copy_cached_slice_to_all(int32_t start, int32_t length);
+    void retain(int32_t discarded,int32_t retained);
     void shift_cached_tokens(int32_t discarded, int32_t retained);
 
     // Resets this context to a fresh, unused state: zeroes its slice of the

@@ -8,6 +8,7 @@
 #include <executorch/extension/module/module.h>
 
 #include "context/context.hpp"
+#include "engine/memory.hpp"
 #include "context/kv_cache.hpp"
 #include "core/pinyin_normalizer.hpp"
 #include "core/config.hpp"
@@ -37,7 +38,7 @@ using CancellationFn = bool (*)(void* user_data);
 
 struct BeamResult {
     double score = 0.0;
-    std::vector<int32_t> pred_ids;  // Chinese-vocabulary ids.
+    std::vector<int32_t> pred_ids; // Chinese-vocabulary ids.
     std::string decoded;
 };
 
@@ -51,7 +52,7 @@ struct GenerateResult {
 };
 
 struct InvalidPinyinRange {
-    size_t begin = 0;  // half-open byte range in the original input
+    size_t begin = 0; // half-open byte range in the original input
     size_t end = 0;
     std::string text;
     std::string replacement;
@@ -66,7 +67,7 @@ struct PinyinSegmentationResult {
     // Guaranteed tokenizer-valid concatenation on success. In safe mode this
     // excludes invalid characters, or includes their per-character repairs.
     std::string normalized_input;
-    std::string strategy;  // "scorer_viterbi" or "checked_fmm"
+    std::string strategy; // "scorer_viterbi" or "checked_fmm"
     std::vector<std::string> segments;
     std::vector<InvalidPinyinRange> invalid_ranges;
     std::vector<core::PinyinNormalizationEvent> normalization_events;
@@ -74,33 +75,9 @@ struct PinyinSegmentationResult {
     bool ok() const { return error == InferenceError::Ok; }
 };
 
-struct PostModelOutput {
-    std::vector<float> hidden;
-    std::vector<int32_t> candidate_ids;
-    std::vector<uint8_t> candidate_mask;
-    int32_t batch_size = 0;
-    int32_t sequence_length = 0;
-    int32_t hidden_dim = 0;
-    int32_t candidate_width = 0;
-};
-
-struct DecoderModelOutput {
-    std::vector<float> logits;
-    std::vector<int32_t> candidate_ids;
-    int32_t batch_size = 0;
-    int32_t sequence_length = 0;
-    int32_t projection_size = 0;
-};
-
-struct CrossKvOutput {
-    std::vector<float> values;
-    int32_t sequence_length = 0;
-};
-
 class InferenceEngine {
-public:
-    explicit InferenceEngine(const std::string& package_root,
-                             core::EngineConfig engine_config = {});
+  public:
+    explicit InferenceEngine(const std::string& package_root, core::EngineConfig engine_config = {});
     ~InferenceEngine();
 
     InferenceEngine(const InferenceEngine&) = delete;
@@ -117,56 +94,29 @@ public:
     // meets its minimum length, otherwise checked FMM is used.
     PinyinSegmentationResult segment_pinyin(const std::string& input) const;
 
-    // These methods execute the v2.2 exported methods. They return the runtime
-    // error instead of throwing so session methods can report a stable code.
-    InferenceError run_pre_pass1(const std::vector<int32_t>& input_ids,
-                                 context::PersistentTensor& self_kv,
-                                 int32_t current_seqlen,
-                                 int32_t batch_size) const;
+    auto resources() const { return resources_; }
+    size_t dictionary_size() const { return memory_.size(); }
 
-    InferenceError run_pre_pass2(const std::vector<int32_t>& input_ids,
-                                 context::PersistentTensor& self_kv,
-                                 const std::vector<int32_t>& current_seqlen,
-                                 const PostModelOutput& post,
-                                 const CrossKvOutput& cross_kv,
-                                 int32_t cross_q_pos_start,
-                                 DecoderModelOutput& output) const;
-
-    InferenceError run_pre_cross_kv(const PostModelOutput& post,
-                                    CrossKvOutput& output) const;
-
-    InferenceError run_post_model(const std::vector<int32_t>& pinyin_ids,
-                                  PostModelOutput& output) const;
-
-    int32_t pre_pass1_batch_size() const { return pre_pass1_batch_size_; }
-    int32_t pre_pass2_batch_size() const { return pre_pass2_batch_size_; }
-
-private:
-    static InferenceError runtime_error_to_status(executorch::runtime::Error error);
-
-    core::ModelPackageConfig config_;
+  private:
+    friend class InferenceSession;
+    std::shared_ptr<const Resources> resources_;
+    TermMemory memory_;
+    const core::ModelPackageConfig& config_;
     core::EngineConfig engine_config_;
-    core::Tokenizer tokenizer_;
+    const core::Tokenizer& tokenizer_;
+    Floats scales_;
+    std::vector<int8_t> weights_;
+    std::vector<Ids> candidates_;
+    Floats project(int py, const float* x) const;
     std::unique_ptr<PinyinSegmentScorer> segmenter_;
     std::vector<std::string> diagnostics_;
     std::unique_ptr<executorch::extension::Module> pre_module_;
     std::unique_ptr<executorch::extension::Module> post_module_;
-    int32_t pre_pass1_batch_size_ = 0;
-    int32_t pre_pass2_batch_size_ = 0;
-    bool pre_pass1_cache_only_ = false;
-    bool cache_window_input_ = false;
 };
 
-// A stateless inference driver. No context is bound at construction time:
-// every call takes the target context::Context explicitly, so a single
-// session can drive any number of context slots (see ContextManager) and the
-// C-ABI layer can multiplex sessions across slots. All per-conversation state
-// (KV cache, committed ids, cursors) lives in the passed context; the session
-// only keeps the scratch fill cache and the validated core_config limits.
-//
-// A session is not reentrant: use one session per thread.
+// A session takes an explicit context per call. Serialize calls on an engine.
 class InferenceSession {
-public:
+  public:
     // Uses a default core_config derived from the model (see
     // core::default_core_config).
     explicit InferenceSession(InferenceEngine& engine);
@@ -184,10 +134,8 @@ public:
     // sink) when the cap would be exceeded.
     InferenceError fill(context::Context& context, const std::vector<int32_t>& new_ids);
 
-    // Replaces the full context snapshot. Common prefixes are retained and
-    // only the missing suffix is filled; divergent input is rebuilt from BOS.
-    InferenceError replace_context(context::Context& context,
-                                   const std::vector<int32_t>& context_ids);
+    // Replaces the full context snapshot. Reusable causal prefixes are retained.
+    InferenceError replace_context(context::Context& context, const std::vector<int32_t>& context_ids);
 
     // Runs autoregressive beam search over pinyin-vocabulary ids. context_ids
     // may be supplied as the full current context; an empty vector uses the
@@ -195,10 +143,9 @@ public:
     // max_history_length is truncated to max_history_length - slack_interval
     // first, and the pinyin window is capped at max_pinyin_length. On
     // cancellation the generation cursors are rolled back so the context is
-    // left at its committed history state (the KV cache is not rewound).
+    // left at its committed history state.
     // Successful results contain up to beam_size() finite-score candidates.
-    GenerateResult generate(context::Context& context,
-                            const std::vector<int32_t>& pinyin_ids,
+    GenerateResult generate(context::Context& context, const std::vector<int32_t>& pinyin_ids,
                             const std::vector<int32_t>& context_ids = {},
                             CancellationFn cancellation = nullptr,
                             void* cancellation_user_data = nullptr);
@@ -206,35 +153,9 @@ public:
     int32_t beam_size() const { return beam_size_; }
     const core::CoreConfig& core_config() const { return core_config_; }
 
-private:
-    std::vector<int32_t> without_bos(const std::vector<int32_t>& ids) const;
-    bool is_history_prefix(const std::vector<int32_t>& ids) const;
-    InferenceError fill_incremental(const std::vector<int32_t>& new_ids);
-    InferenceError fill_from_scratch(const std::vector<int32_t>& context_ids);
-    bool cancelled(CancellationFn cancellation, void* user_data) const;
-    InferenceError fill_impl(const std::vector<int32_t>& new_ids);
-    InferenceError replace_context_impl(const std::vector<int32_t>& context_ids);
-    int32_t history_capacity() const;
-    int32_t eviction_target() const;
-    // Left-shifts the committed history down to `target` committed ids,
-    // keeping the first BOS as the attention sink. Updates the KV caches and
-    // the cursors accordingly.
-    InferenceError truncate_history(int32_t target);
-    GenerateResult generate_impl(const std::vector<int32_t>& pinyin_ids,
-                                 const std::vector<int32_t>& context_ids,
-                                 CancellationFn cancellation, void* cancellation_user_data);
-    void sync_from_context(context::Context& context);
-    void sync_to_context(context::Context& context);
-
+  private:
     InferenceEngine& engine_;
     core::CoreConfig core_config_;
-    context::PersistentTensor fill_kv_;
-    context::PersistentTensor self_kv_;
-    std::vector<float_t> reorder_scratch_;
-    std::vector<int32_t> history_ids_;
-    int32_t beam_size_ = 1;
-    int32_t current_seqlen_ = 0;
-    int32_t history_seqlen_ = 0;
+    int32_t beam_size_;
 };
-
-}  // namespace phono::engine
+} // namespace phono::engine

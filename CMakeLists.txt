@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION.txt" PHONO_VERSION LIMIT_COUNT 1)
-project(phono_core VERSION "${PHONO_VERSION}" LANGUAGES CXX)
+project(phono_core VERSION "${PHONO_VERSION}" LANGUAGES C CXX)
 
 include(CTest)
 include(GNUInstallDirs)
@@ -203,6 +203,7 @@ else()
 endif()
 
 include(FetchContent)
+include(cmake/resources.cmake)
 FetchContent_Declare(uni-algo
   URL https://github.com/uni-algo/uni-algo/archive/v1.2.0.tar.gz
   FIND_PACKAGE_ARGS CONFIG) # fallback to build
@@ -261,8 +262,9 @@ set(PHONO_CORE_SOURCES
     src/context/kv_cache.cpp
     src/context/context.cpp
     src/engine/inference_engine.cpp
+    src/engine/codec.cpp
+    src/engine/memory.cpp
     src/engine/pinyin_segmenter.cpp
-    src/custom_ops/update_kv_cache.cpp
 )
 
 # Links the ExecuTorch runtime + the extensions/backends used by phono-core
@@ -343,6 +345,7 @@ function(phono_configure_target TARGET LINK_VISIBILITY)
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/phono-core>)
   target_compile_features(${TARGET} ${LINK_VISIBILITY} cxx_std_20)
   target_link_libraries(${TARGET} ${LINK_VISIBILITY} nlohmann_json::nlohmann_json)
+  target_link_libraries(${TARGET} PRIVATE phono_storage)
   target_link_libraries(${TARGET} ${LINK_VISIBILITY} ${PHONO_UNI_ALGO_LIBRARIES})
   phono_link_executorch(${TARGET} ${LINK_VISIBILITY})
 endfunction()
@@ -408,7 +411,7 @@ configure_package_config_file(cmake/phono-coreConfig.cmake.in
   "${CMAKE_CURRENT_BINARY_DIR}/phono-coreConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/phono-core)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/phono-coreConfigVersion.cmake"
-  VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
+  VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
 install(EXPORT phono-coreTargets NAMESPACE phono::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/phono-core COMPONENT sdk)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/phono-coreConfig.cmake"
@@ -500,17 +503,13 @@ if(BUILD_TESTING)
     "${_phono_test_loader_path}=path_list_prepend:$<TARGET_FILE_DIR:phono_core_shared>")
 
   # Model-based session tests skip unless PHONO_TEST_MODEL_DIR is set to
-  # a v2 model package directory.
+  # a 3.0 model package directory.
   add_executable(phono_engine_tests tests/engine_tests.cpp)
-  # The model needs registration-only custom-op objects from the static archive.
-  get_target_property(_phono_has_retention phono_core PHONO_HAS_ARCHIVE_RETENTION)
-  if(_phono_has_retention)
-    # ExecuTorch already exports whole-archive retention on this platform.
-    # Applying it a second time pulls in duplicate definitions on ELF linkers.
-    target_link_libraries(phono_engine_tests PRIVATE phono_core)
-  else()
-    target_link_libraries(phono_engine_tests PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,phono_core>")
-  endif()
+  target_link_libraries(phono_engine_tests PRIVATE phono_core)
+  add_test(NAME phono_dictionary_tests COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_SOURCE_DIR}/tests/dictionary_tests.py"
+      "$<TARGET_FILE:phono_core_shared>" "$<TARGET_FILE:phono_engine_tests>")
+  set_tests_properties(phono_dictionary_tests PROPERTIES LABELS model SKIP_RETURN_CODE 77)
   add_test(NAME phono_engine_tests COMMAND phono_engine_tests)
   set_tests_properties(phono_engine_tests PROPERTIES LABELS model SKIP_RETURN_CODE 77)
   set_tests_properties(phono_engine_tests PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

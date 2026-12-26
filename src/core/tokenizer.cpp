@@ -103,8 +103,10 @@ int32_t Tokenizer::special_token_id(const std::string& name) const {
 }
 
 std::vector<int32_t> Tokenizer::encode_context(const std::string& text_utf8) const {
+    return encode_exact(normalize_text_utf8(text_utf8));
+}
+std::vector<int32_t> Tokenizer::encode_exact(const std::string& normalized) const {
     std::vector<int32_t> ids;
-    const std::string normalized = normalize_text_utf8(text_utf8);
     for (const auto& ch : utf8_split_chars(normalized)) {
         auto it = context_vocab_.find(ch);
         if (it != context_vocab_.end()) {

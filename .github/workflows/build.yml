@@ -30,8 +30,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
-      PHONO_W4A8_MODEL: ${{ vars.PHONO_W4A8_MODEL }}
-      PHONO_W8A8_MODEL: ${{ vars.PHONO_W8A8_MODEL }}
+      PHONO_MODEL_URL: ${{ vars.PHONO_MODEL_URL }}
+      PHONO_MODEL_SHA256: ${{ vars.PHONO_MODEL_SHA256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,26 +62,28 @@ jobs:
       - name: install
         run: pixi run --locked install
       - name: test without model fixtures
-        if: github.event_name != 'release' && (env.PHONO_W4A8_MODEL == '' || env.PHONO_W8A8_MODEL == '')
+        if: github.event_name != 'release' && (env.PHONO_MODEL_URL == '' || env.PHONO_MODEL_SHA256 == '')
         run: pixi run --locked test
       - name: require model fixtures for release
-        if: github.event_name == 'release' && (env.PHONO_W4A8_MODEL == '' || env.PHONO_W8A8_MODEL == '')
+        if: github.event_name == 'release' && (env.PHONO_MODEL_URL == '' || env.PHONO_MODEL_SHA256 == '')
         shell: bash
         run: |
-          echo "Set PHONO_W4A8_MODEL and PHONO_W8A8_MODEL to compatible model repositories."
+          echo "Set PHONO_MODEL_URL and PHONO_MODEL_SHA256 to the model 3.0 ZIP URL and its pinned digest."
           exit 1
+      - uses: actions/setup-python@v6
+        if: env.PHONO_MODEL_URL != '' && env.PHONO_MODEL_SHA256 != ''
+        with:
+          python-version: "3.14"
       - name: prepare models
-        if: env.PHONO_W4A8_MODEL != '' && env.PHONO_W8A8_MODEL != ''
-        run: pixi run --locked prepare-models
+        if: env.PHONO_MODEL_URL != '' && env.PHONO_MODEL_SHA256 != ''
+        run: python tools/model_fixture.py
       - name: test models
-        if: env.PHONO_W4A8_MODEL != '' && env.PHONO_W8A8_MODEL != ''
+        if: env.PHONO_MODEL_URL != '' && env.PHONO_MODEL_SHA256 != ''
         env:
           PHONO_REQUIRE_TEST_MODEL: "1"
         shell: bash
         run: |
-          export PHONO_TEST_MODEL_DIR=cache/models/w4a8/
-          pixi run --locked test
-          export PHONO_TEST_MODEL_DIR=cache/models/w8a8/
+          export PHONO_TEST_MODEL_DIR="$PWD/cache/models/rvq96"
           pixi run --locked test
       - uses: nttld/setup-ndk@v1
         id: ndk

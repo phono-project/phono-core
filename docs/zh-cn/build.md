@@ -42,7 +42,7 @@ pixi run build
 
 ## 模型测试与性能测量
 
-将 `PHONO_TEST_MODEL_DIR` 设置为完整的 v2.2 模型包路径后运行 CTest；未设置时模型测试跳过。发布验证通过 `PHONO_REQUIRE_TEST_MODEL=1` 要求模型测试实际执行，详见 SDK 文档。
+将 `PHONO_TEST_MODEL_DIR` 设置为完整的 3.0 模型包路径后运行 CTest；未设置时模型测试跳过。发布验证通过 `PHONO_REQUIRE_TEST_MODEL=1` 要求模型测试实际执行，详见 SDK 文档。
 
 从仓库根目录运行以下命令，传入模型目录、采样次数和预热次数（Windows 使用 `.exe`）：
 

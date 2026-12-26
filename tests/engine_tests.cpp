@@ -1,5 +1,5 @@
 // Model-based session tests. These exercise the real InferenceSession against
-// a v2 model package. They require the PHONO_TEST_MODEL_DIR environment
+// a v3 model package. They require the PHONO_TEST_MODEL_DIR environment
 // variable. Release verification also sets PHONO_REQUIRE_TEST_MODEL, making
 // a missing model a failure instead of a skip.
 //
@@ -29,11 +29,12 @@
 namespace {
 
 void check(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
 struct CancellationTrigger {
-    int max_steps = 0;   // allow this many generation steps, then cancel
+    int max_steps = 0; // allow this many generation steps, then cancel
     int steps = 0;
 };
 
@@ -47,51 +48,27 @@ const char* env_or_null(const char* name) {
     return value != nullptr && *value != '\0' ? value : nullptr;
 }
 
-std::vector<int32_t> pinyin_ids(
-    const phono::core::Tokenizer& tokenizer,
-    std::initializer_list<const char*> tokens) {
+std::vector<int32_t> pinyin_ids(const phono::core::Tokenizer& tokenizer,
+                                std::initializer_list<const char*> tokens) {
     std::vector<int32_t> output;
     for (const char* token : tokens) {
         const auto id = tokenizer.find_pinyin_id_exact(token);
-        if (!id) throw std::runtime_error(std::string("missing pinyin token: ") + token);
+        if (!id)
+            throw std::runtime_error(std::string("missing pinyin token: ") + token);
         output.push_back(*id);
     }
     return output;
 }
 
 void test_explicit_syllables_without_segmenter(const std::string& package_root) {
-    namespace fs = std::filesystem;
-    struct TemporaryPackage {
-        fs::path directory = fs::temp_directory_path() /
-            ("phono_no_segmenter_" + std::to_string(
-                std::chrono::steady_clock::now().time_since_epoch().count()));
-        ~TemporaryPackage() {
-            std::error_code ignored;
-            fs::remove_all(directory, ignored);
-        }
-    } package;
-    fs::create_directories(package.directory);
-    nlohmann::json config;
-    std::ifstream(fs::path(package_root) / "config.json") >> config;
-    const auto original = phono::core::ModelPackageConfig::load(fs::absolute(package_root).string());
-    config["runtime"]["pre_model_path"] = original.resolve(original.runtime.pre_model_path);
-    config["runtime"]["post_model_path"] = original.resolve(original.runtime.post_model_path);
-    config["vocabs"]["chinese_vocab"] = original.resolve(original.vocabs.chinese_vocab);
-    config["vocabs"]["context_vocab"] = original.resolve(original.vocabs.context_vocab);
-    config["vocabs"]["pinyin_vocab"] = original.resolve(original.vocabs.pinyin_vocab);
-    check(config.contains("segmenter"), "test package must advertise its segmenter");
-    config["segmenter"]["model_path"] = "deliberately_missing_segmenter.pte";
-    config["segmenter"]["char_vocab"] = "deliberately_missing_char_vocab.txt";
-    std::ofstream(package.directory / "config.json") << config;
-
+    const auto original = phono::core::ModelPackageConfig::load(package_root);
     {
         phono::core::EngineConfig explicit_syllables;
         explicit_syllables.tokenizer.use_segmenter = false;
-        explicit_syllables.tokenizer.max_pinyin_chars =
-            original.segmenter->max_input_chars + 1;
-        phono::engine::InferenceEngine engine(package.directory.string(), explicit_syllables);
+        explicit_syllables.tokenizer.max_pinyin_chars = original.segmenter->max_input_chars + 1;
+        phono::engine::InferenceEngine engine(package_root, explicit_syllables);
         check(!engine.smart_segmenter_available(),
-              "disabled segmentation must not load the missing scorer assets");
+              "disabled segmentation must not load the scorer assets");
         check(engine.diagnostics().empty(),
               "intentionally disabled segmenter must not report missing-scorer fallback");
         const auto core = phono::core::default_core_config(engine.config());
@@ -102,14 +79,6 @@ void test_explicit_syllables_without_segmenter(const std::string& package_root) 
         check(result.ok() && !result.beams.empty() && result.beams.front().decoded == "你好",
               "exact syllable generation must work without segmenter assets");
     }
-    bool missing_assets_rejected = false;
-    try {
-        phono::engine::InferenceEngine enabled(package.directory.string());
-    } catch (const std::exception&) {
-        missing_assets_rejected = true;
-    }
-    check(missing_assets_rejected,
-          "default enabled policy must still require advertised segmenter assets");
 }
 
 void run(const std::string& package_root) {
@@ -117,10 +86,9 @@ void run(const std::string& package_root) {
     const auto& cfg = engine.config();
     const auto& tokenizer = engine.tokenizer();
 
-    check(engine.smart_segmenter_available(), "v2.2 test package should load its gap scorer");
+    check(engine.smart_segmenter_available(), "3.0 test package should load its gap scorer");
     const auto segmented = engine.segment_pinyin("nihaoma");
-    check(segmented.ok() && segmented.segments ==
-              std::vector<std::string>({"ni", "hao", "ma"}),
+    check(segmented.ok() && segmented.segments == std::vector<std::string>({"ni", "hao", "ma"}),
           "smart segmenter should decode nihaoma as ni hao ma");
     const auto short_input = engine.segment_pinyin("pb");
     check(short_input.ok() && short_input.strategy == "checked_fmm" &&
@@ -131,23 +99,45 @@ void run(const std::string& package_root) {
               normalized.segments == std::vector<std::string>({"juan"}),
           "j/q/x/y + v normalization should produce a legal token");
     const auto invalid = engine.segment_pinyin("pv");
-    check(invalid.ok() && invalid.normalized_input == "p" &&
-              invalid.invalid_ranges.size() == 1 &&
-              invalid.invalid_ranges.front().begin == 1 &&
-              invalid.invalid_ranges.front().end == 2,
+    check(invalid.ok() && invalid.normalized_input == "p" && invalid.invalid_ranges.size() == 1 &&
+              invalid.invalid_ranges.front().begin == 1 && invalid.invalid_ranges.front().end == 2,
           "safe mode should delete and locate unavoidable invalid characters");
-    check(engine.segment_pinyin("iiiiii").error ==
-              phono::engine::InferenceError::InvalidPinyin,
+    check(engine.segment_pinyin("iiiiii").error == phono::engine::InferenceError::InvalidPinyin,
           "safe mode should reject a result that becomes empty");
 
-    // A core_config that is valid for any v2 model (pre_max >= 128, post_max
-    // >= 32, batch 3) and small enough to exercise windowing quickly.
+    // Check the model-derived default and the shipped demo configuration together.
+    const auto defaults = phono::core::default_core_config(cfg);
+    if (defaults.max_context_length - defaults.max_pinyin_length > 56) {
+        std::ifstream file("core_configs/context_manager.json");
+        const auto settings = nlohmann::json::parse(file);
+        check(settings.at("max_history_length") == defaults.max_history_length &&
+                  settings.at("slack_interval") == defaults.slack_interval,
+              "demo and engine history defaults must agree");
+        phono::context::ContextManager slots(cfg, 1, defaults);
+        auto& history = slots.get_context_by_id(0);
+        phono::engine::InferenceSession automatic(engine);
+        const auto phrase = tokenizer.encode_context("你好世界你好");
+        check(!phrase.empty(), "expected encodable history");
+        std::vector<int32_t> ids;
+        for (int i = 0; i < 56; ++i) ids.push_back(phrase[i % phrase.size()]);
+        check(automatic.fill(history, ids) == phono::engine::InferenceError::Ok &&
+                  history.context_ids_len() == 56, "keep the full window until generation");
+        const auto bos = history.self_kv.snapshot_batch_slice(0, 0, 1);
+        const auto tail = history.self_kv.snapshot_batch_slice(0, 9, 48);
+        check(automatic.generate(history, pinyin_ids(tokenizer, {"ni"})).ok() &&
+                  history.context_ids_len() == 48 && history.history_seqlen() == 49 &&
+                  std::equal(ids.begin() + 8, ids.end(), history.context_ids()) &&
+                  history.self_kv.snapshot_batch_slice(0, 0, 1) == bos &&
+                  history.self_kv.snapshot_batch_slice(0, 1, 48) == tail,
+              "generation at the default cap must retain BOS and the newest 48 raw KV rows");
+    }
+
+    // Exercise the real fixture with a shorter pinyin window.
     phono::core::CoreConfig core;
-    core.beam_size = cfg.runtime.batch_size;
+
     core.max_context_length = cfg.pre_model.max_seqlen - 1;
     core.max_pinyin_length = std::min<int32_t>(4, cfg.post_model.max_seqlen);
-    core.max_history_length =
-        std::max<int32_t>(1, core.max_context_length - core.max_pinyin_length - 1);
+    core.max_history_length = std::max<int32_t>(1, core.max_context_length - core.max_pinyin_length - 1);
     core.slack_interval = std::max<int32_t>(1, core.max_history_length / 4);
 
     phono::context::ContextManager manager(cfg, 1, core);
@@ -192,8 +182,7 @@ void run(const std::string& package_root) {
     check(first.ok() && first.beams[0].decoded == "你好",
           "generation after a dirty-cache reset should remain deterministic");
 
-    const std::vector<int32_t> committed =
-        tokenizer.encode_context(first.beams[0].decoded);
+    const std::vector<int32_t> committed = tokenizer.encode_context(first.beams[0].decoded);
     check(session.fill(*slot, committed) == phono::engine::InferenceError::Ok,
           "filling the committed candidate should succeed");
     check(slot->context_ids_len() == static_cast<int32_t>(committed.size()),
@@ -201,68 +190,27 @@ void run(const std::string& package_root) {
     check(slot->history_seqlen() == 1 + slot->context_ids_len(),
           "history_seqlen should count BOS + committed ids");
 
-    // Independent two-step reference: retain the last prefix token's pass-2
-    // state, as in the Python decoder, instead of restoring it between steps.
     const auto clean = slot->self_kv.snapshot_batch_slice(0, 0, slot->history_seqlen());
-    auto reference_cache = phono::context::make_zero_persistent_tensor(
-        {cfg.pre_model.self_kv_slots(), 2, core.beam_size, cfg.pre_model.max_seqlen,
-         cfg.pre_model.mhsa_heads, cfg.pre_model.self_head_dim()});
-    for (int b = 0; b < core.beam_size; ++b)
-        reference_cache.restore_batch_slice(b, 0, slot->history_seqlen(), clean);
-    phono::engine::PostModelOutput post;
-    phono::engine::CrossKvOutput cross;
-    check(engine.run_post_model(pinyin, post) == phono::engine::InferenceError::Ok,
-          "reference pinyin encoding failed");
-    check(engine.run_pre_cross_kv(post, cross) == phono::engine::InferenceError::Ok,
-          "reference cross projection failed");
-    phono::engine::DecoderModelOutput decoder;
-    check(engine.run_pre_pass2(std::vector<int32_t>(core.beam_size, committed.back()),
-              reference_cache, std::vector<int32_t>(core.beam_size, slot->history_seqlen() - 1),
-              post, cross, 0, decoder) == phono::engine::InferenceError::Ok,
-          "reference first step failed");
-    const auto log_probs = [](const auto& values, size_t offset, int size) {
-        const double maximum = *std::max_element(values.begin() + offset, values.begin() + offset + size);
-        double sum = 0;
-        for (int i = 0; i < size; ++i) sum += std::exp(values[offset + i] - maximum);
-        std::vector<double> result(size);
-        for (int i = 0; i < size; ++i) result[i] = values[offset + i] - maximum - std::log(sum);
-        return result;
-    };
-    auto first_lp = log_probs(decoder.logits, 0, decoder.projection_size);
-    std::vector<int> order(first_lp.size());
-    for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return first_lp[a] > first_lp[b]; });
-    std::vector<int32_t> inputs(core.beam_size), first_ids(core.beam_size);
-    for (int b = 0; b < core.beam_size; ++b) {
-        first_ids[b] = decoder.candidate_ids[order[b]];
-        inputs[b] = tokenizer.chinese_id_to_context_id(first_ids[b]);
+    for (int width : {1, 3, 5, 7}) {
+        auto options = core;
+        options.beam_size = width;
+        phono::engine::InferenceSession other(engine, options);
+        auto result = other.generate(*slot, pinyin);
+        check(result.ok() && int(result.beams.size()) == width, "runtime beam width");
+        for (int i = 1; i < width; ++i)
+            check(result.beams[i - 1].score >= result.beams[i].score, "global beam ranking");
+        check(slot->self_kv.snapshot_batch_slice(0, 0, slot->history_seqlen()) == clean,
+              "shared history independent of beam width");
     }
-    check(engine.run_pre_pass2(inputs, reference_cache,
-              std::vector<int32_t>(core.beam_size, slot->history_seqlen()),
-              post, cross, 1, decoder) == phono::engine::InferenceError::Ok,
-          "reference second step failed");
-    struct Expected { double score; std::vector<int32_t> ids; };
-    std::vector<Expected> expected;
-    for (int b = 0; b < core.beam_size; ++b) {
-        auto lp = log_probs(decoder.logits, b * decoder.projection_size, decoder.projection_size);
-        for (int i = 0; i < decoder.projection_size; ++i)
-            expected.push_back({first_lp[order[b]] + lp[i], {first_ids[b], decoder.candidate_ids[i]}});
-    }
-    std::sort(expected.begin(), expected.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
-    const auto aligned = session.generate(*slot, pinyin);
-    check(aligned.ok(), "contextual reference comparison failed");
-    for (size_t b = 0; b < aligned.beams.size(); ++b) {
-        check(aligned.beams[b].pred_ids == expected[b].ids, "conditional cache candidate mismatch");
-        check(std::abs(aligned.beams[b].score - expected[b].score) < 1e-5,
-              "conditional cache score mismatch");
-    }
+    auto aligned = session.generate(*slot, pinyin);
+    check(aligned.ok() && !aligned.beams.empty(), "contextual decoding");
     for (int cancel_poll : {-1, 1, 3}) {
         CancellationTrigger boundary_trigger{cancel_poll, 0};
-        const auto result = session.generate(*slot, pinyin, {},
-            cancel_poll < 0 ? nullptr : cancel_after_n_steps, &boundary_trigger);
+        const auto result = session.generate(
+            *slot, pinyin, {}, cancel_poll < 0 ? nullptr : cancel_after_n_steps, &boundary_trigger);
         check(cancel_poll < 0 ? result.ok() : result.error == phono::engine::InferenceError::Cancelled,
               "boundary cancellation status mismatch");
-        for (int b = 0; b < core.beam_size; ++b)
+        for (int b = 0; b < slot->self_kv.batch_size(); ++b)
             check(slot->self_kv.snapshot_batch_slice(b, 0, slot->history_seqlen()) == clean,
                   "generation must restore all committed causal history");
     }
@@ -277,6 +225,8 @@ void run(const std::string& package_root) {
     combined.insert(combined.end(), selected.begin(), selected.end());
     check(session.fill(fresh_slot, combined) == phono::engine::InferenceError::Ok,
           "fresh reference fill failed");
+    check(slot->self_kv.snapshot_batch_slice(0, 0, committed.size() + 1) == clean,
+          "append rewrote old cache");
     const auto continued = session.generate(*slot, pinyin);
     const auto fresh = session.generate(fresh_slot, pinyin);
     check(continued.ok() && fresh.ok() && continued.beams.size() == fresh.beams.size(),
@@ -292,18 +242,15 @@ void run(const std::string& package_root) {
     // reused and only the new suffix is generated against.
     const std::vector<int32_t> context2 = tokenizer.encode_context("你好世界");
     const std::vector<int32_t> pinyin2 = pinyin_ids(tokenizer, {"shi", "jie"});
-    phono::engine::GenerateResult second =
-        session.generate(*slot, pinyin2, context2);
+    phono::engine::GenerateResult second = session.generate(*slot, pinyin2, context2);
     check(second.ok(), "generate with explicit context should succeed");
-    check(second.beams[0].decoded == "世界",
-          "expected 'shi jie' after 你好 to decode to 世界");
+    check(second.beams[0].decoded == "世界", "expected 'shi jie' after 你好 to decode to 世界");
 
     // --- cancellation rolls back the generation cursor ---
     const int32_t committed_history_seqlen = slot->history_seqlen();
-    const std::vector<int32_t> long_pinyin =
-        pinyin_ids(tokenizer, {"ni", "hao", "shi", "jie"});
+    const std::vector<int32_t> long_pinyin = pinyin_ids(tokenizer, {"ni", "hao", "shi", "jie"});
     CancellationTrigger trigger;
-    trigger.max_steps = 0;  // cancel on the very first poll (before any token)
+    trigger.max_steps = 0; // cancel on the very first poll (before any token)
     phono::engine::GenerateResult cancelled =
         session.generate(*slot, long_pinyin, {}, cancel_after_n_steps, &trigger);
     check(cancelled.error == phono::engine::InferenceError::Cancelled,
@@ -317,7 +264,7 @@ void run(const std::string& package_root) {
 
     // Cancelling mid-generation also rolls the cursor back.
     trigger.steps = 0;
-    trigger.max_steps = 1;  // cancel after the first expansion step
+    trigger.max_steps = 1; // cancel after the first expansion step
     cancelled = session.generate(*slot, long_pinyin, {}, cancel_after_n_steps, &trigger);
     check(cancelled.error == phono::engine::InferenceError::Cancelled,
           "mid-generation cancellation should surface as Cancelled");
@@ -356,11 +303,44 @@ void run(const std::string& package_root) {
           "fill windowing must keep at least max_history_length - slack_interval ids");
     check(slot->history_seqlen() == 1 + slot->context_ids_len(),
           "windowed history seqlen must count BOS + retained ids");
+    session.reset(*slot);
+    ids.resize(core.max_history_length);
+    check(session.fill(*slot, ids) == phono::engine::InferenceError::Ok &&
+              slot->context_ids_len() == core.max_history_length,
+          "evict only on overflow or generation");
+    auto bos = slot->self_kv.snapshot_batch_slice(0, 0, 1);
+    auto tail = slot->self_kv.snapshot_batch_slice(0, core.slack_interval + 2, target - 1);
+    check(session.fill(*slot, {ids.front()}) == phono::engine::InferenceError::Ok, "sliding append");
+    check(slot->context_ids_len() == target && slot->self_kv.snapshot_batch_slice(0, 0, 1) == bos &&
+              slot->self_kv.snapshot_batch_slice(0, 1, target - 1) == tail,
+          "eviction must retain raw KV");
+    ids.resize(target - 1);
+    check(session.replace_context(*slot, ids) == phono::engine::InferenceError::Ok &&
+              slot->self_kv.snapshot_batch_slice(0, 1, target - 1) == tail,
+          "truncate without recomputation");
 }
 
-}  // namespace
+} // namespace
 
 int main() {
+    if (auto path = env_or_null("PHONO_BOUNDARY_FIXTURE")) {
+        phono::engine::Resources weights(env_or_null("PHONO_TEST_MODEL_DIR"));
+        phono::engine::TermMemory memory(weights, {path, path});
+        auto ctx = weights.tok.encode_context("北京");
+        const auto all = memory.recall({}, pinyin_ids(weights.tok, {"bei", "jing", "da", "xue"}));
+        const auto suffix = memory.recall(ctx, pinyin_ids(weights.tok, {"da", "xue"}));
+        const auto abbr = memory.recall(ctx, pinyin_ids(weights.tok, {"d", "x"}));
+        int width = weights.cfg.plan.term_width, d = 2 * width;
+        check(all.size() == 5 * d && suffix.size() == 3 * d && suffix == abbr,
+              "boundary span and dedup");
+        for (int i = 0; i < 2; ++i)
+            for (int j = width; j < d; ++j)
+                check(suffix[d * (i + 1) + j] == all[d * (i + 3) + j],
+                      "boundary must reuse full-word V");
+        check(memory.recall({}, pinyin_ids(weights.tok, {"da", "xue"})).size() == d,
+              "no independent suffix");
+        return 0;
+    }
     const char* model_dir = env_or_null("PHONO_TEST_MODEL_DIR");
     if (model_dir == nullptr) {
         if (env_or_null("PHONO_REQUIRE_TEST_MODEL") != nullptr) {

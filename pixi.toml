@@ -49,7 +49,6 @@ setup = """
   mkdir -p third_party/executorch
   just prepare-executorch
 """
-prepare-models = "just prepare-models"
 format = "black . && isort ."
 lint = "flake8 . && mypy ."
 config = "python tools/configure.py"

@@ -37,13 +37,9 @@ Configure consumers with `-DCMAKE_PREFIX_PATH=<SDK-prefix>`. On Windows, deploy 
 
 The public interface is the C ABI in `phono_api.h`; build information records ABI generation 1. Objects use opaque handles, and returned strings, arrays, and candidate results must be released with the matching `phono_free` or result-release function. Configuration JSON versions and model format versions are checked separately. Internal C++ classes are outside the SDK interface. Changing existing exports, enum values, or public structure layouts changes the ABI and requires a version update and frontend verification.
 
-开发分支通过 `PHONO_W4A8_MODEL` 和 `PHONO_W8A8_MODEL` 指定兼容模型仓库。配置、前后段 PTE、词表及已启用的分词模型必须完整。发行测试要求同时提供两种模型。
+0.2.x 只接受模型 3.0 和词典 1.0。CI 通过 PHONO_MODEL_URL 和 PHONO_MODEL_SHA256 固定单个模型 ZIP，发布必须通过真实模型测试。ExecuTorch 提交由 justfile 锁定，SQLite 和 PicoSHA2 由 cmake/resources.cmake 锁定，禁用 SQLite 扩展加载。算子表取 RVQ96 和分割器的并集。
 
-Set `PHONO_W4A8_MODEL` and `PHONO_W8A8_MODEL` to compatible model repositories for the development branch. Packages include the configuration, pre/post PTE programs, vocabularies, and enabled segmenter assets. Release tests require both models.
-
-一个通用运行库同时支持这两种量化模型，不发布按精度拆分的运行库。ExecuTorch 提交和所需子模块由 `justfile` 锁定，Python 与所有平台的构建环境由已提交的 `pixi.lock` 锁定。运行库包含 XNNPACK、`ops_config` 清单的算子并集及 `phono::update_mhsa_kv.out`，关闭 dtype 裁剪。新模型若需要清单外算子，需在 core 中更新清单并重新构建验证。
-
-One universal runtime supports both quantized models; no precision-specific runtimes are published. `justfile` pins the ExecuTorch commit and required submodules, while the committed `pixi.lock` pins Python and all platform build environments. The runtime contains XNNPACK, the operator union from `ops_config`, and `phono::update_mhsa_kv.out`, with dtype pruning disabled. Models requiring additional operators need an updated core manifest and a rebuilt, verified runtime.
+Core 0.2.x requires model 3.0 and dictionary 1.0. Release CI requires PHONO_MODEL_URL and PHONO_MODEL_SHA256 for the model ZIP. The justfile pins ExecuTorch and cmake/resources.cmake pins SQLite and PicoSHA2. SQLite extensions are disabled.
 
 Windows x64 使用静态 MSVC CRT。macOS ARM64 使用 Xcode Apple Clang、系统 libc++ 和 macOS 14.0 部署目标，不要求用户安装 Conda 运行库；Android ARM64 使用 NDK 交叉编译，目标为 API 26、`arm64-v8a` 和 `c++_shared`。Linux x86_64 与 ARM64 分别使用对应的 Pixi 构建环境。
 
@@ -51,24 +47,26 @@ Windows x64 uses the static MSVC CRT. macOS ARM64 uses Xcode Apple Clang, system
 
 ## 模型包布局 / Model package layout
 
-引擎加载模型包目录中的 `config.json`、`bins/` 与 `vocabs/`。开发包声明 `pre_model.decoder_layers` 及两份零基索引 `self_kv_layers`、`cross_kv_layers`，各自按 decoder 层顺序排列。稳定格式版本号留待定版。运行策略另由 `engine_config.json` 与 `context_manager.json` 提供。
+模型根目录包含 manifest.json、vocabs/ 和 bins/。核心校验资源摘要与格式。安装器必须事先验证可信来源及 ZIP 摘要。SQLite 快照在加载时建立全热索引，不要在前端主线程加载。模型包包含原有分割器，双拼关闭 tokenizer.use_segmenter。字音对按 UTF-8 词面和单空格分隔的完整拼音传入。用户编辑和持久化由前端控制。配置中的 dictionaries 是已解包的词典目录列表，默认空。未编码行不进入模型，编码不匹配会跳过对应词库并报告诊断。
 
-The engine loads `config.json`, `bins/`, and `vocabs/`. Development packages declare `pre_model.decoder_layers`, `self_kv_layers`, and `cross_kv_layers`. Both index lists are zero-based and ordered by decoder layer. The release format number is assigned when the layout stabilizes. Runtime policy is supplied through `engine_config.json` and `context_manager.json`.
+Use extracted roots. Verify archive provenance and SHA-256 before installation. The model root contains manifest.json, vocabs/ and bins/. Load immutable SQLite snapshots on a worker. The engine checks member digests, expands dictionary indexes in RAM and skips incompatible codes with a diagnostic. Set tokenizer.use_segmenter to false for explicit syllables.
 
-| 路径 / Path | 内容 / Contents |
-| --- | --- |
-| `config.json` | 模型结构及可选分词器配置 / Model structure and optional segmenter configuration |
-| `bins/pre_model.pte` | 解码器，含 `pre_model_pass1`、`pre_model_cross_kv`、`pre_model_pass2` / Decoder with those three methods |
-| `bins/post_model.pte` | 拼音编码器，输出隐状态与定宽候选 ID 表 / Pinyin encoder returning hidden states and a bounded candidate-ID table |
-| `vocabs/chinese_vocab.txt` | 汉字输出词表 / Chinese output vocabulary |
-| `vocabs/context_vocab.txt` | 上下文基础词表 / Base context vocabulary |
-| `vocabs/pinyin_vocab.txt` | 拼音音节词表 / Pinyin syllable vocabulary |
-| `bins/pinyin_segment.pte` | 启用智能分词时使用的 BHWC 间隙 Scorer / BHWC gap scorer for smart segmentation |
-| `vocabs/pinyin_char_vocab.txt` | 分词 Scorer 的字符词表 / Character vocabulary for the segmentation scorer |
+```json
+{"schema_version":"1.0","dictionaries":["/absolute/base","/absolute/third-party"]}
+```
 
-`config.json` 中声明的 `bos_token` 等特殊符号在运行时追加到上下文词表。W4A8 / W8A8 表示 P2C 主模型的量化方式；当前分词 Scorer 使用支持动态输入长度的非量化 PTE。分词模型配置要求见 [中文](zh-cn/pinyin-segmentation.md) / [English](en-us/pinyin-segmentation.md)。
+| Role | Format |
+|---|---|
+| bins/pre_model.pte | W8A8 fill and step, beam 3, causal layers 0/2/3 |
+| bins/post_model.pte | W8A8 forward, two pinyin KV outputs for layers 0/2 |
+| bins/pinyin_segment.pte | F32 BHWC scorer, 3–512 keys |
+| bins/term_encoder.pte | F32 [1–8,1024] to [1–8,128], before RoPE |
+| bins/embeddings | shared F32 text and pinyin rows |
+| bins/lm_head | symmetric int8 rows, F32 scales, little-bit-order candidate bitmap |
+| bins/rvq | F32 joint [12,64,128] and v_refine [4,64,64] |
+| dictionary.sqlite3 | entry(id,surface,reading,codes), 16 little-bit-order 6-bit indices per token |
 
-Special symbols such as `bos_token`, declared in `config.json`, are appended to the context vocabulary at runtime. W4A8 / W8A8 describes the main P2C model's quantization; the current segmentation scorer uses an unquantized PTE with dynamic input lengths. See the [segmentation guide](en-us/pinyin-segmentation.md) for configuration requirements.
+Use phono_encoder_create for offline conversion or phono_encoder_from_engine to share immutable tables. Each encoder owns its execution state. Serialize calls per handle. The first 12 stages reconstruct KV and the last four refine V. Boundary B indexes the visible suffix of the full word. Never re-encode a suffix in isolation.
 
 ## 构建与验证 / Build and verify
 
@@ -98,9 +96,9 @@ Android 配置只使用 NDK 的目标编译与链接参数，不继承 Linux Con
 
 Android configuration uses the NDK's target compile/link flags without inheriting Linux Conda headers, library searches or RPATHs. CI explicitly passes `setup-ndk`'s installed path as `ANDROID_NDK_ROOT` and disables the optional `local-cache`, whose copy can rewrite relative symlinks to absolute paths on a previous runner. Configuration checks that `clang` / `clang++` exist and are executable. The Linux GLIBCXX limit follows the symbol versions introduced in GCC 13.2; actual ELF requirements remain checked.
 
-PR、手动运行和 Release 工作流均在 Linux x86_64、Linux ARM64、Windows x64、macOS ARM64 上构建，并分别使用 W4A8、W8A8 模型目录运行 CTest。Linux x86_64 任务另外交叉编译并安装 Android ARM64 SDK；Android 产物不在此工作流中运行目标设备测试。
+PR、手动运行和 Release 工作流均在 Linux x86_64、Linux ARM64、Windows x64、macOS ARM64 上构建，并使用 RVQ96 模型目录运行 CTest。Linux x86_64 任务另外交叉编译并安装 Android ARM64 SDK；Android 产物不在此工作流中运行目标设备测试。
 
-PR, manual, and release workflows build Linux x86_64, Linux ARM64, Windows x64, and macOS ARM64, running CTest separately with the W4A8 and W8A8 model directories. The Linux x86_64 job also cross-compiles and installs the Android ARM64 SDK; this workflow does not run Android device tests.
+PR, manual, and release workflows build Linux x86_64, Linux ARM64, Windows x64, and macOS ARM64, running CTest with the RVQ96 model fixture. The Linux x86_64 job also cross-compiles and installs the Android ARM64 SDK; this workflow does not run Android device tests.
 
 ## 维护流程 / Maintainer workflow
 

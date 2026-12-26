@@ -36,6 +36,7 @@ public:
     // Encode UTF-8 `text` one codepoint at a time via context_vocab.
     // Unknown codepoints are silently skipped.
     std::vector<int32_t> encode_context(const std::string& text_utf8) const;
+    std::vector<int32_t> encode_exact(const std::string& text) const;
 
     std::optional<int32_t> find_pinyin_id_exact(std::string_view token) const;
     int32_t find_pinyin_id_nearest(std::string_view token) const;

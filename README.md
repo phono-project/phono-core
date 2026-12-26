@@ -51,9 +51,9 @@ The public interface is in `phono_api.h`. See the [C API guide](docs/en-us/c-api
 
 ## 模型与运行配置 / Models and runtime configuration
 
-开发版要求模型包声明独立的 Self-KV 和 Cross-KV 层索引，模型目录应包含 `config.json`、`bins/` 和 `vocabs/`。每个平台的同一运行库支持 W4A8 和 W8A8 两种模型。模型包格式和兼容要求见 [SDK 说明](docs/sdk-release.md)。
+0.2 加载解包后的模型 3.0 和词典 1.0。详见 [SDK 说明](docs/sdk-release.md)。
 
-Development model packages declare separate Self-KV and Cross-KV layer indices alongside `config.json`, `bins/`, and `vocabs/`. Each platform's runtime supports both W4A8 and W8A8 models. See the [SDK guide](docs/sdk-release.md) for the package layout and compatibility requirements.
+Core 0.2 loads extracted model 3.0 and dictionary 1.0 resources. See the [SDK guide](docs/sdk-release.md).
 
 运行参数通过 `engine_config.json` 和 `context_manager.json` 配置，分别控制分词与生成、上下文管理。演示包在 `share/phono-core/core_configs/` 中提供默认配置，源码仓库中位于 `core_configs/`。参数说明见 [中文](docs/zh-cn/core-config.md) / [English](docs/en-us/core-config.md)。
 

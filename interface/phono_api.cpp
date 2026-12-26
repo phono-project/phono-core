@@ -190,8 +190,7 @@ int32_t phono_engine_post_max_seqlen(const phono_engine* engine) {
 int32_t phono_engine_beam_size(const phono_engine* engine) {
     const auto* e = reinterpret_cast<const InferenceEngine*>(engine);
     return e == nullptr ? 0
-                        : (e->pre_pass2_batch_size() > 0 ? e->pre_pass2_batch_size()
-                                                         : e->config().runtime.batch_size);
+                        : phono::core::default_core_config(e->config()).beam_size;
 }
 
 char* phono_engine_info_json(const phono_engine* engine) {
@@ -200,6 +199,8 @@ char* phono_engine_info_json(const phono_engine* engine) {
     nlohmann::json info = {
         {"schema_version", "1.0"},
         {"model_version", e->config().model_version},
+        {"encoding_id", e->config().encoding_id},
+        {"dictionary_entries",e->dictionary_size()},
         {"model_format_version", e->config().model_format_version},
         {"segmenter", {
             {"available", e->smart_segmenter_available()},
@@ -582,3 +583,62 @@ const char* phono_error_name(phono_status status) {
 const char* phono_last_error_message(void) { return g_last_error.c_str(); }
 
 }  // extern "C"
+
+struct phono_encoder {
+    std::shared_ptr<const phono::engine::Resources> resources;
+    phono::engine::Encoder encoder;
+    explicit phono_encoder(std::shared_ptr<const phono::engine::Resources> data)
+        : resources(std::move(data)), encoder(*resources) {}
+};
+phono_status phono_encoder_create(const char* root, phono_encoder** out) {
+    if (!out)
+        return PHONO_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (!root)
+        return PHONO_INVALID_ARGUMENT;
+    try {
+        *out = new phono_encoder(std::make_shared<phono::engine::Resources>(root));
+        return PHONO_OK;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return PHONO_MODEL_ERROR;
+    }
+}
+void phono_encoder_destroy(phono_encoder* e) { delete e; }
+const char* phono_encoder_encoding_id(phono_encoder* e) {
+    return e ? e->resources->cfg.encoding_id.c_str() : nullptr;
+}
+size_t phono_encoder_capacity(phono_encoder* e){return e?size_t(e->resources->cfg.plan.max_length)*e->resources->cfg.plan.bytes:0;}
+phono_status phono_encoder_encode(phono_encoder* e, const char* word, const char* reading,
+                                  uint8_t* codes, size_t capacity, size_t* written) {
+    if (!e || !word || !reading || !codes || !written)
+        return PHONO_INVALID_ARGUMENT;
+    *written = 0;
+    try {
+        auto pairs = e->resources->pairs(word, reading);
+        if (pairs.empty() || capacity < pairs.size() * e->resources->cfg.plan.bytes)
+            return PHONO_INVALID_ARGUMENT;
+        auto result = e->encoder.encode(pairs);
+        std::copy(result.begin(), result.end(), codes);
+        *written = result.size();
+        return PHONO_OK;
+    } catch (const std::exception& ex) {
+        set_last_error(ex.what());
+        return PHONO_MODEL_ERROR;
+    }
+}
+
+phono_status phono_encoder_from_engine(const phono_engine* engine, phono_encoder** out) {
+    if (!out)
+        return PHONO_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (!engine)
+        return PHONO_INVALID_ARGUMENT;
+    try {
+        *out = new phono_encoder(reinterpret_cast<const InferenceEngine*>(engine)->resources());
+        return PHONO_OK;
+    } catch (const std::exception& ex) {
+        set_last_error(ex.what());
+        return PHONO_MODEL_ERROR;
+    }
+}

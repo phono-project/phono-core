@@ -4,7 +4,7 @@
   "slack_interval": 8,
   "min_accept_context": 8,
   "max_context_length": 127,
-  "max_history_length": 94,
+  "max_history_length": 56,
   "max_pinyin_length": 32,
   "trial_ratio": 0.25,
   "decay_alpha": 0.5,
