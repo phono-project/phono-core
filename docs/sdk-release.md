@@ -23,7 +23,7 @@ SDK 包含 `include/phono-core/phono_api.h`、Linux 的 `lib/libphono_core.so` �
 The SDK contains `include/phono-core/phono_api.h`, Linux `lib/libphono_core.so` or Windows `bin/phono_core.dll` and `lib/phono_core.lib`, `lib/cmake/phono-core`, `share/licenses/phono-core`, `share/phono-core/VERSION`, and Linux / macOS `build-info.json`. A C-only project can link the installed C API without installing ExecuTorch, Python, or core sources.
 
 ```cmake
-find_package(phono-core 0.1.3 CONFIG REQUIRED)
+find_package(phono-core 0.2.0 CONFIG REQUIRED)
 target_link_libraries(frontend PRIVATE phono::core)
 ```
 
@@ -37,9 +37,9 @@ Configure consumers with `-DCMAKE_PREFIX_PATH=<SDK-prefix>`. On Windows, deploy 
 
 The public interface is the C ABI in `phono_api.h`; build information records ABI generation 1. Objects use opaque handles, and returned strings, arrays, and candidate results must be released with the matching `phono_free` or result-release function. Configuration JSON versions and model format versions are checked separately. Internal C++ classes are outside the SDK interface. Changing existing exports, enum values, or public structure layouts changes the ABI and requires a version update and frontend verification.
 
-0.2.x 只接受模型 3.0 和词典 1.0。CI 通过 PHONO_MODEL_URL 和 PHONO_MODEL_SHA256 固定单个模型 ZIP，发布必须通过真实模型测试。ExecuTorch 提交由 justfile 锁定，SQLite 和 PicoSHA2 由 cmake/resources.cmake 锁定，禁用 SQLite 扩展加载。算子表取 RVQ96 和分割器的并集。
+0.2.x 只接受模型 3.0 和词典 1.0。[CI 工作流](../.github/workflows/build.yml) 固定 HF 模型仓库的提交、文件路径和 SHA256，每次构建都运行真实模型测试，无需设置仓库变量。ExecuTorch 提交由 justfile 锁定，SQLite 和 PicoSHA2 由 cmake/resources.cmake 锁定，禁用 SQLite 扩展加载。算子表取 RVQ96 和分割器的并集。
 
-Core 0.2.x requires model 3.0 and dictionary 1.0. Release CI requires PHONO_MODEL_URL and PHONO_MODEL_SHA256 for the model ZIP. The justfile pins ExecuTorch and cmake/resources.cmake pins SQLite and PicoSHA2. SQLite extensions are disabled.
+Core 0.2.x requires model 3.0 and dictionary 1.0. The [workflow](../.github/workflows/build.yml) pins the HF commit, ZIP path and SHA256. Every run requires the model tests. No repository variables are needed. The justfile pins ExecuTorch and cmake/resources.cmake pins SQLite and PicoSHA2. SQLite extensions are disabled.
 
 Windows x64 使用静态 MSVC CRT。macOS ARM64 使用 Xcode Apple Clang、系统 libc++ 和 macOS 14.0 部署目标，不要求用户安装 Conda 运行库；Android ARM64 使用 NDK 交叉编译，目标为 API 26、`arm64-v8a` 和 `c++_shared`。Linux x86_64 与 ARM64 分别使用对应的 Pixi 构建环境。
 
@@ -93,9 +93,12 @@ pixi run --locked setup
 pixi run --locked config
 pixi run --locked build
 pixi run --locked test
-pixi run --locked install
 pixi run --locked python tools/package_sdk.py
 ```
+
+打包脚本将当前平台的 Release 构建安装到独立临时目录，只安装 `sdk` 组件。它会检查动态库、头文件、CMake 配置、版本和许可，拒绝额外的程序或静态库。在 `artifacts/` 中查看压缩包及同名 `.sha256` 文件。交叉编译后可用 `--target android-armv8` 单独打包 Android。
+
+The packager stages only the `sdk` component of the native Release build in a fresh directory. It checks the shared library, header, CMake files, version and licenses and rejects extra programs or static libraries. Find the archive and its `.sha256` file in `artifacts/`. Use `--target android-armv8` after cross-compiling to package Android separately.
 
 模型可用时，将 `PHONO_TEST_MODEL_DIR` 设为模型包绝对路径后运行同一个 `pixi run --locked test`。Linux 打包前检查实际安装共享库：只导出 C ABI、无 RPATH / RUNPATH，GLIBC ≤ 2.28、GLIBCXX ≤ 3.4.32、CXXABI ≤ 1.3.14。检查失败即停止打包；结果和编译器版本写入 SDK 的 `share/phono-core/build-info.json`。
 
@@ -109,15 +112,21 @@ Android 配置只使用 NDK 的目标编译与链接参数，不继承 Linux Con
 
 Android configuration uses the NDK's target compile/link flags without inheriting Linux Conda headers, library searches or RPATHs. CI explicitly passes `setup-ndk`'s installed path as `ANDROID_NDK_ROOT` and disables the optional `local-cache`, whose copy can rewrite relative symlinks to absolute paths on a previous runner. Configuration checks that `clang` / `clang++` exist and are executable. The Linux GLIBCXX limit follows the symbol versions introduced in GCC 13.2; actual ELF requirements remain checked.
 
-PR、手动运行和 Release 工作流均在 Linux x86_64、Linux ARM64、Windows x64、macOS ARM64 上构建，并使用 RVQ96 模型目录运行 CTest。Linux x86_64 任务另外交叉编译并安装 Android ARM64 SDK；Android 产物不在此工作流中运行目标设备测试。
+Android SDK 安装时由 NDK 剥离调试符号，并检查共享库的导出、运行时依赖和加载路径。应用须为 `arm64-v8a` 一并提供兼容的 `libc++_shared.so`，多个原生依赖共用同一份。SDK 不附带该运行库。
 
-PR, manual, and release workflows build Linux x86_64, Linux ARM64, Windows x64, and macOS ARM64, running CTest with the RVQ96 model fixture. The Linux x86_64 job also cross-compiles and installs the Android ARM64 SDK; this workflow does not run Android device tests.
+The NDK strips the Android library at install time. Packaging checks its exports, runtime imports and loader paths. The app must supply one compatible `libc++_shared.so` for `arm64-v8a` shared by all native dependencies. The SDK does not bundle it.
 
 ## 维护流程 / Maintainer workflow
 
-完成代码、依赖及版本更新并合并到默认分支后，创建 `vX.Y.Z` 标签，再在 GitHub 发布对应 Release（正式版或预发布均可）。工作流完成构建、测试和 SDK 打包后，发布任务检出该标签及完整 Git 历史，校验版本与默认分支归属，将 CI 产物下载到 `dist/`，再显式上传上述五个平台的 SDK 压缩包。只推送标签不会触发交付；只有上传任务拥有写权限。
+1. 在 [Actions](https://github.com/phono-project/phono-core/actions/workflows/build.yml) 选择 **Run workflow**，默认关闭 `prepare_release`。手动检查和 PR 都会在四个原生平台运行真实模型测试。Linux x86_64 还会交叉编译 Android ARM64，未包含设备测试。
+2. `verify` 检查五份指定版本的 SDK 文件名和各自的 SHA256。下载 `verified-sdks`，解开后可执行 `sha256sum -c SHA256SUMS`。普通检查到此结束。
+3. 准备发行时，在默认分支确认 `VERSION.txt` 正确且对应标签尚未使用，手动运行并勾选 `prepare_release`。本次完整检查通过后，只有 `draft` 任务获得写权限，使用本次测试的提交和已校验的五份压缩包及校验清单创建草稿。无需预先打标签。
+4. 核对草稿中的目标提交、版本、附件，编辑发行说明后手动点击 **Publish release**。推送标签和发布 Release 都不会再触发构建。
 
-After merging code, dependency, and version updates into the default branch, create a `vX.Y.Z` tag and publish its GitHub Release, either stable or prerelease. After building, testing, and packaging, the release job checks out the tag with full Git history, validates the version and default-branch ancestry, downloads CI artifacts into `dist/`, and explicitly uploads the SDK archives for all five platforms above. Pushing a tag alone does not deliver artifacts; only the upload job has write permission.
+1. Select **Run workflow** in [Actions](https://github.com/phono-project/phono-core/actions/workflows/build.yml). Leave `prepare_release` off for validation. Both PRs and manual runs test the pinned model on all four native platforms. Linux x86_64 also cross-compiles Android ARM64 without device testing.
+2. The `verify` job checks the five versioned archive names and SHA256 digests. Extract `verified-sdks` and run `sha256sum -c SHA256SUMS` to verify locally. Ordinary runs end here.
+3. To stage a release, check `VERSION.txt` and ensure the tag is unused. Run on the default branch with `prepare_release` enabled. Once that run passes, only `draft` gets write access. It creates a draft targeting the tested commit with the five verified archives and checksum list from the same run. No pre-created tag is needed.
+4. Review the commit, version and assets, edit the notes and select **Publish release** manually. Tag pushes and Release publication do not trigger another build.
 
 演示程序保留为源码示例，按[构建指南](zh-cn/build.md)本地编译，不随 Release 发布。
 

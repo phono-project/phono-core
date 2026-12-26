@@ -1,8 +1,8 @@
 # phono-core
 
-phono-core 是 PhonoP2C 的 C++ 推理引擎，根据中文上文和拼音生成汉字候选，支持连续拼音自动分词、上下文复用和取消生成。项目基于 ExecuTorch，提供 C ABI，供输入法和其他应用集成。目前提供 Linux x86_64 和 Windows x64 的 SDK。
+phono-core 是 PhonoP2C 的 C++ 推理引擎，根据中文上文和拼音生成汉字候选，支持连续拼音自动分词、上下文复用和取消生成。项目基于 ExecuTorch，提供 C ABI，供输入法和其他应用集成。SDK 覆盖 Linux x86_64 / ARM64、Windows x64、macOS ARM64 和 Android ARM64。
 
-phono-core is the C++ inference engine for PhonoP2C. It generates Chinese candidates from preceding Chinese text and pinyin, with automatic segmentation of continuous pinyin, context reuse, and generation cancellation. Built on ExecuTorch, it exposes a C ABI for input methods and other applications. SDKs are available for Linux x86_64 and Windows x64.
+phono-core is the C++ inference engine for PhonoP2C. It generates Chinese candidates from preceding Chinese text and pinyin, with automatic segmentation of continuous pinyin, context reuse, and generation cancellation. Built on ExecuTorch, it exposes a C ABI for input methods and other applications. SDK targets include Linux x86_64 / ARM64, Windows x64, macOS ARM64 and Android ARM64.
 
 [PhonoP2C](https://github.com/phono-project/PhonoP2C) 提供模型训练与导出工具；[Euphony](https://github.com/phono-project/Euphony) 是使用本引擎的 Windows 输入法。
 
@@ -10,24 +10,24 @@ phono-core is the C++ inference engine for PhonoP2C. It generates Chinese candid
 
 ## 快速体验 / Try the engine
 
-按[构建指南](docs/zh-cn/build.md)编译演示程序，并用 PhonoP2C 的 `tools/build_pack.py` 生成对应的开发模型包。已发布的 v2.2 模型包请搭配与它们配套的 core 发行版。
+按[构建指南](docs/zh-cn/build.md)编译演示程序。从 [ModelScope](https://modelscope.cn/models/afirelily/Phono-P2C) 或 [Hugging Face](https://huggingface.co/afirelily/Phono-P2C) 下载模型和基础词典，核对 SHA256 后用支持 Zstandard 的 ZIP 工具分别解压。旧版 v2.2 模型请使用对应的旧版核心。
 
-Build the demos using the [build guide](docs/en-us/build.md) and use PhonoP2C's `tools/build_pack.py` to produce a matching development package. Use published v2.2 packages with their matching core releases.
+Build the demos using the [build guide](docs/en-us/build.md). Download the model and base dictionary from [ModelScope](https://modelscope.cn/models/afirelily/Phono-P2C) or [Hugging Face](https://huggingface.co/afirelily/Phono-P2C). Verify SHA256 and extract each ZIP separately with a Zstandard-capable tool. Use older v2.2 packages with their matching core releases.
 
 在仓库根目录运行，将 `<model-dir>` 替换为模型目录的绝对路径。
 
 Run from the repository root, replacing `<model-dir>` with the absolute path to the model.
 
-Linux:
+Linux x86_64:
 
 ```sh
-./build/bin/cli_demo_capi <model-dir>
+./build/linux-x86_64/bin/cli_demo_capi <model-dir>
 ```
 
 Windows PowerShell:
 
 ```powershell
-.\build\bin\cli_demo_capi.exe "<model-dir>"
+.\build\windows-x64\bin\cli_demo_capi.exe "<model-dir>"
 ```
 
 启动后输入连续拼音（例如 `nihaoma`）并回车，程序显示拼音切分结果和汉字候选。将命令中的 `cli_demo_capi` 替换为 `ime_demo_capi` 可体验连续输入和编辑：左右键移动光标，Backspace / Delete 删除，Ctrl-C 退出。
@@ -41,7 +41,7 @@ Enter continuous pinyin such as `nihaoma` and press Enter to see segmentation an
 Download `phono-core-sdk-X.Y.Z-<platform>` from Releases and extract it as described in the [SDK guide](docs/sdk-release.md). Set `CMAKE_PREFIX_PATH` to the SDK directory when configuring your application, then link:
 
 ```cmake
-find_package(phono-core CONFIG REQUIRED)
+find_package(phono-core 0.2.0 CONFIG REQUIRED)
 target_link_libraries(your_app PRIVATE phono::core)
 ```
 
@@ -55,9 +55,9 @@ The public interface is in `phono_api.h`. See the [C API guide](docs/en-us/c-api
 
 Core 0.2 loads extracted model 3.0 and dictionary 1.0 resources. See the [SDK guide](docs/sdk-release.md).
 
-运行参数通过 `engine_config.json` 和 `context_manager.json` 配置，分别控制分词与生成、上下文管理。演示包在 `share/phono-core/core_configs/` 中提供默认配置，源码仓库中位于 `core_configs/`。参数说明见 [中文](docs/zh-cn/core-config.md) / [English](docs/en-us/core-config.md)。
+运行参数通过 `engine_config.json` 和 `context_manager.json` 配置，分别控制分词与生成、上下文管理。演示程序的默认配置位于源码仓库的 `core_configs/`。参数说明见 [中文](docs/zh-cn/core-config.md) / [English](docs/en-us/core-config.md)。
 
-Runtime settings are split between `engine_config.json` for segmentation and generation, and `context_manager.json` for context management. Demo packages include defaults under `share/phono-core/core_configs/`; the source checkout keeps them in `core_configs/`. See the [configuration guide](docs/en-us/core-config.md) for parameters.
+Runtime settings are split between `engine_config.json` for segmentation and generation, and `context_manager.json` for context management. The demos load defaults from the source checkout under `core_configs/`. See the [configuration guide](docs/en-us/core-config.md) for parameters.
 
 ## 源码构建与测试 / Build and test from source
 
@@ -73,9 +73,9 @@ pixi run build
 pixi run test
 ```
 
-模型级测试需将 `PHONO_TEST_MODEL_DIR` 指向完整的兼容模型包；未设置时这些测试会跳过。编译后的演示程序位于 `build/bin/`，从仓库根目录运行 `build/bin/cli_demo_capi <model-dir>`（Windows 使用 `.exe`），默认读取 `core_configs/`。性能测试命令见构建指南。
+模型级测试需将 `PHONO_TEST_MODEL_DIR` 指向完整的兼容模型包；未设置时这些测试会跳过。编译后的演示程序位于 `build/<preset>/bin/`，从仓库根目录运行 `build/<preset>/bin/cli_demo_capi <model-dir>`（Windows 使用 `.exe`），默认读取 `core_configs/`。性能测试命令见构建指南。
 
-Set `PHONO_TEST_MODEL_DIR` to a complete compatible model package to run model tests; otherwise those tests are skipped. Built demos are in `build/bin/`. Run `build/bin/cli_demo_capi <model-dir>` from the repository root (use `.exe` on Windows) to load defaults from `core_configs/`. Benchmark instructions are in the build guide.
+Set `PHONO_TEST_MODEL_DIR` to a complete compatible model package to run model tests; otherwise those tests are skipped. Built demos are in `build/<preset>/bin/`. Run `build/<preset>/bin/cli_demo_capi <model-dir>` from the repository root (use `.exe` on Windows) to load defaults from `core_configs/`. Benchmark instructions are in the build guide.
 
 ## 代码与详细文档 / Code and documentation
 

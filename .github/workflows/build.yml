@@ -3,18 +3,42 @@ name: Build and release the core SDK
 on:
   pull_request:
   workflow_dispatch:
-  release:
-    types: [published]
+    inputs:
+      prepare_release:
+        description: Prepare a draft release from the default branch after all checks pass
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: core-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: version
+        env:
+          PREPARE: ${{ inputs.prepare_release }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$PREPARE" == true && "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "Draft releases require the default branch."
+            exit 1
+          fi
+          version=$(python3 tools/release_version.py)
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -30,12 +54,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
-      PHONO_MODEL_URL: ${{ vars.PHONO_MODEL_URL }}
-      PHONO_MODEL_SHA256: ${{ vars.PHONO_MODEL_SHA256 }}
+      PHONO_MODEL_URL: https://huggingface.co/afirelily/Phono-P2C/resolve/eb4e0a4a37c0b4a73b51e321c851ced7d48d9fe2/models/phono-model-beta01-rvq96-3.zip
+      PHONO_MODEL_SHA256: 112f638ff12c67ba345247c7762ac53ea2551c7a5a2f0f4694c4a39a0328baa6
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name || github.ref }}
           persist-credentials: false
       - uses: prefix-dev/setup-pixi@v0.11.2
         with:
@@ -49,42 +72,28 @@ jobs:
         id: third_party_cache
         with:
           path: third_party
-          key: ${{ runner.os }}-third_party-${{ hashFiles('justfile') }}
+          key: ${{ matrix.target }}-third_party-${{ hashFiles('justfile') }}
       - name: prepare third_party
         if: steps.third_party_cache.outputs.cache-hit != 'true'
-        run: pixi run setup
+        run: pixi run --locked setup
       # macOS configuration selects Xcode Apple Clang and system libc++,
       # while Pixi remains responsible for Python and build tools.
       - name: configure
         run: pixi run --locked config
       - name: build
         run: pixi run --locked build
-      - name: install
-        run: pixi run --locked install
-      - name: test without model fixtures
-        if: github.event_name != 'release' && (env.PHONO_MODEL_URL == '' || env.PHONO_MODEL_SHA256 == '')
-        run: pixi run --locked test
-      - name: require model fixtures for release
-        if: github.event_name == 'release' && (env.PHONO_MODEL_URL == '' || env.PHONO_MODEL_SHA256 == '')
-        shell: bash
-        run: |
-          echo "Set PHONO_MODEL_URL and PHONO_MODEL_SHA256 to the model 3.0 ZIP URL and its pinned digest."
-          exit 1
       - uses: actions/setup-python@v6
-        if: env.PHONO_MODEL_URL != '' && env.PHONO_MODEL_SHA256 != ''
         with:
           python-version: "3.14"
-      - name: prepare models
-        if: env.PHONO_MODEL_URL != '' && env.PHONO_MODEL_SHA256 != ''
+      - name: Download and verify the pinned model
         run: python tools/model_fixture.py
-      - name: test models
-        if: env.PHONO_MODEL_URL != '' && env.PHONO_MODEL_SHA256 != ''
+      - name: Test with the model
         env:
           PHONO_REQUIRE_TEST_MODEL: "1"
-        shell: bash
-        run: |
-          export PHONO_TEST_MODEL_DIR="$PWD/cache/models/rvq96"
-          pixi run --locked test
+          PHONO_TEST_MODEL_DIR: ${{ github.workspace }}/cache/models/rvq96
+        run: pixi run --locked test
+      - name: Package native SDK
+        run: pixi run --locked python tools/package_sdk.py
       - uses: nttld/setup-ndk@v1
         id: ndk
         # only works with linux 64, win 64, mac arm
@@ -102,50 +111,65 @@ jobs:
         run: |
           pixi run --locked python tools/configure.py --preset "$PRESET"
           pixi run --locked cmake --build --preset "$PRESET"
-          pixi run --locked cmake --build --preset "$PRESET" --target install
-      # Packaging audits actual ELF / Mach-O imports and relocation.
-      - name: package
-        run: |
-          pixi run --locked python tools/package_sdk.py
+          pixi run --locked python tools/package_sdk.py --target "$PRESET"
       - uses: actions/upload-artifact@v7
         with:
           name: phono-core-${{ matrix.target }}
           path: artifacts
           if-no-files-found: error
 
-  upload:
-    if: github.event_name == 'release'
-    needs: build
+  verify:
+    needs: [version, build]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name || github.ref }}
-          fetch-depth: 0
           persist-credentials: false
-      - name: ensure release tag
-        run: |
-          python tools/release_version.py --tag "$RELEASE_TAG"
-          git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"
       - uses: actions/download-artifact@v7
         with:
           pattern: phono-core-*
           merge-multiple: true
           path: dist
-      - name: Upload verified release assets
+      - name: Verify all five SDKs and their checksums
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          python3 tools/release_version.py --tag "$TAG"
+          python3 tools/package_sdk.py --verify-set dist
+          cd dist
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-sdks
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.prepare_release && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: [version, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: verified-sdks
+          path: dist
+      - name: Create draft from the tested commit
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
-          gh release upload "$RELEASE_TAG" \
-            dist/phono-core-sdk-*-linux-x86_64.tar.gz \
-            dist/phono-core-sdk-*-linux-arm64.tar.gz \
-            dist/phono-core-sdk-*-windows-x64.zip \
-            dist/phono-core-sdk-*-macos-arm64.tar.gz \
-            dist/phono-core-sdk-*-android-armv8.tar.gz \
-            --clobber
+          sha256sum --check SHA256SUMS
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$TAG" <<< "$tags"; then
+            echo "Tag $TAG already exists. Choose a new version."
+            exit 1
+          fi
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" \
+            --notes "Built from $GITHUB_SHA" SHA256SUMS ./*.tar.gz ./*.zip
