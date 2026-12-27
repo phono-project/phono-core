@@ -266,6 +266,7 @@ set(PHONO_CORE_SOURCES
     src/engine/dot.cpp
     src/engine/codec.cpp
     src/engine/memory.cpp
+    src/engine/lexicon.cpp
     src/engine/pinyin_segmenter.cpp
 )
 
@@ -508,6 +509,9 @@ if(BUILD_TESTING)
   # a 3.0 model package directory.
   add_executable(phono_engine_tests tests/engine_tests.cpp)
   target_link_libraries(phono_engine_tests PRIVATE phono_core)
+  add_test(NAME phono_lexicon_tests COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_SOURCE_DIR}/tests/lexicon_tests.py" "$<TARGET_FILE:phono_core_shared>")
+  set_tests_properties(phono_lexicon_tests PROPERTIES LABELS model TIMEOUT 90)
   add_test(NAME phono_dictionary_tests COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_SOURCE_DIR}/tests/dictionary_tests.py"
       "$<TARGET_FILE:phono_core_shared>" "$<TARGET_FILE:phono_engine_tests>")

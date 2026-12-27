@@ -18,6 +18,7 @@
 #include "core/config.hpp"
 #include "core/candidates.hpp"
 #include "engine/inference_engine.hpp"
+#include "engine/lexicon.hpp"
 
 namespace {
 
@@ -577,6 +578,8 @@ const char* phono_error_name(phono_status status) {
         case PHONO_CANCELLED: return "cancelled";
         case PHONO_MODEL_ERROR: return "model_error";
         case PHONO_CONFIG_ERROR: return "config_error";
+        case PHONO_STORAGE_ERROR: return "storage_error";
+        case PHONO_BUSY: return "busy";
     }
     return "unknown";
 }
@@ -657,4 +660,178 @@ phono_status phono_candidates_rank(const char* request, char** out) {
         set_last_error("invalid candidate policy or evidence");
         return PHONO_INVALID_ARGUMENT;
     }
+}
+
+struct phono_lexicon : phono::engine::Lexicon {
+    using Lexicon::Lexicon;
+};
+
+struct phono_dynamic_dict {
+    std::shared_ptr<const phono::engine::Resources> resources;
+    std::shared_ptr<phono::engine::DynamicMemory> memory;
+};
+
+namespace {
+template <class Fn> phono_status dictionary_call(Fn fn) {
+    try {
+        return fn();
+    } catch (const phono::engine::StorageError& e) {
+        set_last_error(e.what());
+        return PHONO_STORAGE_ERROR;
+    } catch (const std::invalid_argument& e) {
+        set_last_error(e.what());
+        return PHONO_INVALID_ARGUMENT;
+    } catch (const std::exception& e) {
+        set_last_error(e.what());
+        return PHONO_MODEL_ERROR;
+    } catch (...) {
+        set_last_error("dictionary operation failed");
+        return PHONO_MODEL_ERROR;
+    }
+}
+
+template <class Fn> phono_status lexicon_json(phono_lexicon* lexicon, char** out, Fn read) {
+    if (!out)
+        return PHONO_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (!lexicon)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        *out = copy_string(read().dump());
+        return *out ? PHONO_OK : PHONO_MODEL_ERROR;
+    });
+}
+} // namespace
+
+phono_status phono_lexicon_open(const char* path, phono_lexicon** out) {
+    if (!out)
+        return PHONO_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (!path || !*path)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        *out = new phono_lexicon(path);
+        return PHONO_OK;
+    });
+}
+
+void phono_lexicon_destroy(phono_lexicon* lexicon) {
+    delete lexicon;
+}
+
+phono_status phono_lexicon_apply(phono_lexicon* lexicon, const phono_lexicon_change* changes,
+                                 size_t count) {
+    if (!lexicon || (!changes && count))
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        lexicon->apply(changes, count);
+        return PHONO_OK;
+    });
+}
+
+phono_status phono_lexicon_list_json(phono_lexicon* lexicon, int64_t after, int32_t limit, char** out) {
+    return lexicon_json(lexicon, out, [&] {
+        if (after < 0 || limit <= 0)
+            throw std::invalid_argument("invalid page");
+        return lexicon->list(after, limit);
+    });
+}
+
+phono_status phono_lexicon_lookup_json(phono_lexicon* lexicon, const char* word, const char* reading,
+                                       char** out) {
+    return lexicon_json(lexicon, out, [&] { return lexicon->lookup(word, reading); });
+}
+
+phono_status phono_lexicon_info_json(phono_lexicon* lexicon, char** out) {
+    return lexicon_json(lexicon, out, [&] { return lexicon->info(); });
+}
+
+phono_status phono_lexicon_bind_model(phono_lexicon* lexicon, const phono_engine* engine) {
+    if (!lexicon || !engine)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call(
+        [&] { return lexicon->bind(reinterpret_cast<const InferenceEngine*>(engine)->resources()); });
+}
+
+phono_status phono_lexicon_encode_pending(phono_lexicon* lexicon, int32_t batch,
+                                          phono_progress_fn progress, phono_cancel_fn cancel,
+                                          void* data) {
+    if (!lexicon || batch <= 0)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] { return lexicon->encode(batch, progress, cancel, data); });
+}
+
+phono_status phono_session_set_lexicon(phono_session* session, phono_lexicon* lexicon) {
+    if (!session)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        reinterpret_cast<InferenceSession*>(session)->set_dynamic_dictionary(lexicon ? lexicon->index()
+                                                                                     : nullptr);
+        return PHONO_OK;
+    });
+}
+
+phono_status phono_dynamic_dict_create(const phono_engine* engine, phono_dynamic_dict** out) {
+    if (!out)
+        return PHONO_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (!engine)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        auto r = reinterpret_cast<const InferenceEngine*>(engine)->resources();
+        *out = new phono_dynamic_dict{r, std::make_shared<phono::engine::DynamicMemory>(r)};
+        return PHONO_OK;
+    });
+}
+
+void phono_dynamic_dict_destroy(phono_dynamic_dict* dict) {
+    delete dict;
+}
+
+phono_status phono_dynamic_dict_upsert(phono_dynamic_dict* dict, const char* encoding_id,
+                                       const char* word, const char* reading, const uint8_t* codes,
+                                       size_t size) {
+    if (!dict || !encoding_id || !word || !reading || !codes)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        auto& r = *dict->resources;
+        if (r.cfg.encoding_id != encoding_id)
+            return PHONO_INVALID_ARGUMENT;
+        auto pairs = r.pairs(word, reading);
+        if (pairs.empty() || size != pairs.size() * r.cfg.plan.bytes)
+            return PHONO_INVALID_ARGUMENT;
+        dict->memory->put(pairs, {codes, codes + size});
+        return PHONO_OK;
+    });
+}
+
+phono_status phono_dynamic_dict_remove(phono_dynamic_dict* dict, const char* word, const char* reading) {
+    if (!dict || !word || !reading)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        auto pairs = dict->resources->pairs(word, reading);
+        if (pairs.empty())
+            return PHONO_INVALID_ARGUMENT;
+        dict->memory->erase(pairs);
+        return PHONO_OK;
+    });
+}
+
+phono_status phono_dynamic_dict_clear(phono_dynamic_dict* dict) {
+    if (!dict)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        dict->memory->clear();
+        return PHONO_OK;
+    });
+}
+
+phono_status phono_session_set_dynamic_dict(phono_session* session, const phono_dynamic_dict* dict) {
+    if (!session)
+        return PHONO_INVALID_ARGUMENT;
+    return dictionary_call([&] {
+        reinterpret_cast<InferenceSession*>(session)->set_dynamic_dictionary(dict ? dict->memory
+                                                                                  : nullptr);
+        return PHONO_OK;
+    });
 }

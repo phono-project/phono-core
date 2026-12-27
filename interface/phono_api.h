@@ -8,7 +8,7 @@
 // JSON documents. The library parses and validates both, reporting a
 // phono_status error enum instead of allowing exceptions across the ABI.
 //
-// A session is stateless: no context is bound at creation and every call
+// A session may bind a dynamic dictionary. Each operation on history
 // takes an explicit phono_context slot, so one session can drive many slots.
 #pragma once
 
@@ -47,6 +47,8 @@ typedef enum phono_status {
     PHONO_CANCELLED,
     PHONO_MODEL_ERROR,
     PHONO_CONFIG_ERROR,
+    PHONO_STORAGE_ERROR,
+    PHONO_BUSY,
 } phono_status;
 
 // Cooperative cancellation callback invoked between generation steps. Return
@@ -79,6 +81,62 @@ PHONO_API const char* phono_encoder_encoding_id(phono_encoder* encoder);
 PHONO_API size_t phono_encoder_capacity(phono_encoder* encoder);
 // UTF-8 word, space-separated full syllables.
 PHONO_API phono_status phono_encoder_encode(phono_encoder* encoder, const char* word, const char* reading, uint8_t* codes, size_t capacity, size_t* written);
+
+// User lexicons: one writable handle per file. All strings are UTF-8. A key is
+// (surface, space-separated full reading). Changes in one apply call are atomic
+// in SQLite. SET and ADD accept positive frequencies. REMOVE ignores frequency.
+typedef struct phono_lexicon phono_lexicon;
+typedef struct phono_dynamic_dict phono_dynamic_dict;
+typedef enum phono_lexicon_op {
+    PHONO_LEXICON_SET = 0,
+    PHONO_LEXICON_ADD = 1,
+    PHONO_LEXICON_REMOVE = 2
+} phono_lexicon_op;
+typedef struct phono_lexicon_change {
+    const char* surface;
+    const char* reading;
+    phono_lexicon_op op;
+    int64_t frequency;
+} phono_lexicon_change;
+
+typedef struct phono_lexicon_progress {
+    int64_t total;
+    int64_t encoded;
+    int64_t unsupported;
+    int64_t pending;
+} phono_lexicon_progress;
+typedef void (*phono_progress_fn)(const phono_lexicon_progress* progress, void* user_data);
+
+PHONO_API phono_status phono_lexicon_open(const char* path, phono_lexicon** out);
+PHONO_API void phono_lexicon_destroy(phono_lexicon* lexicon);
+PHONO_API phono_status phono_lexicon_apply(phono_lexicon* lexicon, const phono_lexicon_change* changes, size_t count);
+// JSON results are caller-owned (phono_free). Page in ascending id order from
+// after_id=0. Lookup includes codes when available and returns null for a miss.
+PHONO_API phono_status phono_lexicon_list_json(phono_lexicon* lexicon, int64_t after_id, int32_t limit, char** out);
+PHONO_API phono_status phono_lexicon_lookup_json(phono_lexicon* lexicon, const char* surface, const char* reading, char** out);
+PHONO_API phono_status phono_lexicon_info_json(phono_lexicon* lexicon, char** out);
+
+// Combined mode. Bind before attaching sessions. Rebinding invalidates the old
+// index; reattach sessions afterwards. New entries are pending until encoded.
+// Run encode_pending on a caller-owned worker. One run per handle; neither
+// callback holds a lock. Edits and reads are allowed during a run. Cancellation
+// preserves committed batches. Stop all calls before destroying a handle.
+PHONO_API phono_status phono_lexicon_bind_model(phono_lexicon* lexicon, const phono_engine* engine);
+PHONO_API phono_status phono_lexicon_encode_pending(phono_lexicon* lexicon, int32_t batch_size,
+    phono_progress_fn progress, phono_cancel_fn cancel, void* user_data);
+PHONO_API phono_status phono_session_set_lexicon(phono_session* session, phono_lexicon* lexicon);
+
+// Independent, in-memory index for clients that manage their own storage.
+// Mutations can overlap recall. Sessions retain the index. Either session
+// setter replaces the previous binding; pass NULL to detach. Serialize setters
+// with generation on that session, as with other session operations.
+PHONO_API phono_status phono_dynamic_dict_create(const phono_engine* engine, phono_dynamic_dict** out);
+PHONO_API void phono_dynamic_dict_destroy(phono_dynamic_dict* dict);
+PHONO_API phono_status phono_dynamic_dict_upsert(phono_dynamic_dict* dict, const char* encoding_id,
+    const char* surface, const char* reading, const uint8_t* codes, size_t size);
+PHONO_API phono_status phono_dynamic_dict_remove(phono_dynamic_dict* dict, const char* surface, const char* reading);
+PHONO_API phono_status phono_dynamic_dict_clear(phono_dynamic_dict* dict);
+PHONO_API phono_status phono_session_set_dynamic_dict(phono_session* session, const phono_dynamic_dict* dict);
 
 // ------ engine ------
 // Loads a model package directory with a versioned engine_config JSON object.
