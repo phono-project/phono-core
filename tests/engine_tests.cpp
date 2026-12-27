@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <chrono>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -376,7 +377,8 @@ void run(const std::string& package_root) {
 
 int main() {
     if (auto path = env_or_null("PHONO_BOUNDARY_FIXTURE")) {
-        phono::engine::Resources weights(env_or_null("PHONO_TEST_MODEL_DIR"));
+        auto resources = std::make_shared<phono::engine::Resources>(env_or_null("PHONO_TEST_MODEL_DIR"));
+        const auto& weights = *resources;
         phono::engine::TermMemory memory(weights, {path, path});
         auto ctx = weights.tok.encode_context("北京");
         const auto all = memory.recall({}, pinyin_ids(weights.tok, {"bei", "jing", "da", "xue"}));
@@ -391,6 +393,39 @@ int main() {
                       "boundary must reuse full-word V");
         check(memory.recall({}, pinyin_ids(weights.tok, {"da", "xue"})).size() == d,
               "no independent suffix");
+        phono::engine::TermMemory empty(weights, {});
+        phono::engine::DynamicMemory user(resources);
+        phono::engine::Encoder encoder(weights);
+        auto pairs = weights.pairs("北京大学", "bei jing da xue");
+        auto codes = encoder.encode(pairs);
+        user.put(pairs, codes);
+        auto full = pinyin_ids(weights.tok, {"bei", "jing", "da", "xue"});
+        auto mixed = pinyin_ids(weights.tok, {"b", "jing", "d", "x"});
+        auto tail = pinyin_ids(weights.tok, {"d", "x"});
+        check(empty.recall({}, full, &user) == all && empty.recall({}, mixed, &user) == all,
+              "dynamic-only full and mixed recall");
+        check(empty.recall(ctx, tail, &user) == suffix && memory.recall(ctx, tail, &user) == suffix,
+              "dynamic boundary and cross-source dedup");
+        auto different = codes;
+        different.back() ^= 1;
+        user.put(pairs, different);
+        auto overridden = empty.recall({}, full, &user);
+        check(overridden != all && memory.recall({}, full, &user) == overridden,
+              "same-span dynamic update takes priority");
+        user.erase(pairs);
+        check(memory.recall({}, full, &user) == all, "deleting a duplicate preserves static recall");
+        std::thread writer([&] {
+            for (int i = 0; i < 500; ++i) {
+                user.put(pairs, codes);
+                user.erase(pairs);
+            }
+        });
+        for (int i = 0; i < 500; ++i) {
+            auto hit = empty.recall(ctx, tail, &user);
+            check(hit.size() == size_t(d) || hit == suffix, "concurrent recall sees a complete row");
+        }
+        writer.join();
+        check(empty.recall({}, full, &user).size() == size_t(d), "dynamic delete");
         return 0;
     }
     const char* model_dir = env_or_null("PHONO_TEST_MODEL_DIR");

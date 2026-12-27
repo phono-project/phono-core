@@ -423,7 +423,7 @@ GenerateResult InferenceSession::generate(context::Context& c, const Ids& y, con
     try {
         int n = c.context_ids_len(), p = y.size();
         Ids ctx(c.context_ids(), c.context_ids() + n);
-        auto mem = engine_.memory_.recall(ctx, y);
+        auto mem = engine_.memory_.recall(ctx, y, user_memory_.get());
         int w = plan.model_dim, d = 2 * plan.self_width, v = 2 * plan.term_width,
             k = 2 * plan.cross_width;
         int l = cfg.pre_model.self_kv_slots(), slots = cfg.pre_model.cross_kv_slots(),

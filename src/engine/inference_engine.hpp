@@ -137,6 +137,12 @@ class InferenceSession {
     // Replaces the full context snapshot. Reusable causal prefixes are retained.
     InferenceError replace_context(context::Context& context, const std::vector<int32_t>& context_ids);
 
+    void set_dynamic_dictionary(std::shared_ptr<DynamicMemory> memory) {
+        if (memory && !memory->compatible(*engine_.resources_))
+            throw std::invalid_argument("incompatible dynamic dictionary");
+        user_memory_ = std::move(memory);
+    }
+
     // Runs autoregressive beam search over pinyin-vocabulary ids. context_ids
     // may be supplied as the full current context; an empty vector uses the
     // context already committed in `context`. Snapshots reuse the active sliding
@@ -153,6 +159,7 @@ class InferenceSession {
     const core::CoreConfig& core_config() const { return core_config_; }
 
   private:
+    std::shared_ptr<DynamicMemory> user_memory_;
     InferenceError prefill(context::Context& context, Ids ids, bool append);
     InferenceEngine& engine_;
     core::CoreConfig core_config_;

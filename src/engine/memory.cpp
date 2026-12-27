@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <sqlite3.h>
 #include <numeric>
+#include <mutex>
 namespace phono::engine {
 void TermMemory::load(const std::string& root) {
     auto info = core::verify_package(root, false).at("dictionary");
@@ -90,7 +91,7 @@ void TermMemory::load(const std::string& root) {
         throw std::runtime_error("dictionary counts");
 }
 // Little-endian mixed radix index. Current dictionary needs three bytes per pair.
-uint64_t TermMemory::pair(const uint8_t* row, int i) const {
+uint64_t TermKeys::pair(const uint8_t* row, int i) const {
     uint64_t id = 0;
     std::memcpy(&id, row + size_t(i) * stride, stride);
     return id;
@@ -104,7 +105,7 @@ static uint64_t reading_key(int mode, int n, const std::vector<std::string>& syl
         k = k * 256 + uint8_t(syllables[py(i)].at(0));
     return k;
 }
-uint64_t TermMemory::key(int mode, const uint8_t* row, int n) const {
+uint64_t TermKeys::key(int mode, const uint8_t* row, int n) const {
     if (mode == 0)
         return pair(row, 0) / syllables.size();
     return reading_key(mode, n, syllables, [&](int i) { return pair(row, i) % syllables.size(); });
@@ -114,13 +115,106 @@ size_t TermMemory::Bucket::row(int mode, size_t index) const {
     std::memcpy(&id, order[mode].data() + index * row_bytes, row_bytes);
     return id;
 }
-TermMemory::TermMemory(const Resources& resources, const std::vector<std::string>& paths)
-    : r(resources) {
+TermKeys::TermKeys(const Resources& resources) : r(resources) {
     auto& p = r.cfg.plan;
-    buckets.resize(size_t(p.max_length) + 1);
     stride = (std::bit_width(uint64_t(p.text) * p.pinyin - 1) + 7) / 8;
     for (int i = 0; i < p.pinyin; ++i)
         syllables.emplace_back(r.tok.pinyin_token(i));
+}
+
+DynamicMemory::DynamicMemory(std::shared_ptr<const Resources> resources)
+    : TermKeys(*resources), owner(std::move(resources)), buckets(size_t(r.cfg.plan.max_length) + 1) {
+}
+
+bool DynamicMemory::compatible(const Resources& other) const {
+    return r.cfg.encoding_id == other.cfg.encoding_id &&
+           r.cfg.plan.max_length == other.cfg.plan.max_length;
+}
+
+Bytes DynamicMemory::pack(const Pairs& pairs) const {
+    if (pairs.empty() || pairs.size() >= buckets.size())
+        throw std::invalid_argument("invalid dynamic word");
+    Bytes data;
+    data.reserve(pairs.size() * stride);
+    for (auto id : pairs)
+        for (int j = 0; j < stride; ++j)
+            data.push_back(id >> (8 * j));
+    return data;
+}
+
+void DynamicMemory::put(const Pairs& pairs, Bytes codes) {
+    std::unique_lock lock(mutex);
+    put_locked(pairs, std::move(codes));
+}
+
+void DynamicMemory::put_locked(const Pairs& pairs, Bytes codes) {
+    const auto& p = r.cfg.plan;
+    auto data = pack(pairs);
+    if (codes.size() != pairs.size() * p.bytes)
+        throw std::invalid_argument("invalid dynamic codes");
+    if (p.bits % 8)
+        for (size_t i = p.bytes - 1; i < codes.size(); i += p.bytes)
+            if (codes[i] >> (p.bits % 8))
+                throw std::invalid_argument("noncanonical dynamic codes");
+    auto& b = buckets[pairs.size()];
+    auto [it, inserted] = b.rows.insert_or_assign(std::move(data), std::move(codes));
+    if (!inserted)
+        return;
+    try {
+        for (int m = 0; m < 3; ++m)
+            b.index[m][key(m, it->first.data(), int(pairs.size()))].push_back(&*it);
+    } catch (...) {
+        for (int m = 0; m < 3; ++m) {
+            auto pos = b.index[m].find(key(m, it->first.data(), int(pairs.size())));
+            if (pos != b.index[m].end())
+                std::erase(pos->second, &*it);
+        }
+        b.rows.erase(it);
+        throw;
+    }
+}
+
+void DynamicMemory::erase(const Pairs& pairs) {
+    if (pairs.empty())
+        return;
+    auto data = pack(pairs);
+    std::unique_lock lock(mutex);
+    erase_locked(data);
+}
+
+void DynamicMemory::erase_locked(const Bytes& data) {
+    const auto length = data.size() / stride;
+    auto& b = buckets[length];
+    auto row = b.rows.find(data);
+    if (row == b.rows.end())
+        return;
+    for (int m = 0; m < 3; ++m) {
+        auto pos = b.index[m].find(key(m, data.data(), int(length)));
+        std::erase(pos->second, &*row);
+        if (pos->second.empty())
+            b.index[m].erase(pos);
+    }
+    b.rows.erase(row);
+}
+
+void DynamicMemory::clear() {
+    std::unique_lock lock(mutex);
+    for (auto& b : buckets) {
+        for (auto& index : b.index)
+            index.clear();
+        b.rows.clear();
+    }
+}
+
+void DynamicMemory::enable(bool value) {
+    std::unique_lock lock(mutex);
+    enabled = value;
+}
+
+TermMemory::TermMemory(const Resources& resources, const std::vector<std::string>& paths)
+    : TermKeys(resources) {
+    auto& p = r.cfg.plan;
+    buckets.resize(size_t(p.max_length) + 1);
     for (auto& path : paths)
         load(path);
     for (int n = 1; n <= p.max_length; n++) {
@@ -145,7 +239,15 @@ TermMemory::TermMemory(const Resources& resources, const std::vector<std::string
         }
     }
 }
-Floats TermMemory::recall(const Ids& context, const Ids& y) const {
+Floats TermMemory::recall(const Ids& context, const Ids& y, const DynamicMemory* user) const {
+    std::shared_lock<std::shared_mutex> guard;
+    if (user) {
+        guard = std::shared_lock(user->mutex);
+        if (!user->enabled) {
+            guard.unlock();
+            user = nullptr;
+        }
+    }
     auto& p = r.cfg.plan;
     int d = 2 * p.term_width;
     Floats mem(d); // Mandatory zero slot, including when retrieval is empty.
@@ -154,7 +256,7 @@ Floats TermMemory::recall(const Ids& context, const Ids& y) const {
     std::vector<const uint8_t*> matched;
     for (int n = p.max_length; n >= 1; n--) {
         auto& b = buckets[n];
-        if (b.codes.empty())
+        if (b.codes.empty() && (!user || user->buckets[n].rows.empty()))
             continue;
         for (int st = -std::min(n - 1, int(context.size())); st + n <= int(y.size()); st++) {
             int start = std::max(0, st), skip = start - st;
@@ -165,6 +267,49 @@ Floats TermMemory::recall(const Ids& context, const Ids& y) const {
             int mode = skip ? 0 : abbr ? 2 : 1;
             uint64_t target = skip ? context[context.size() - skip]
                                    : reading_key(mode, n, syllables, [&](int i) { return y[st + i]; });
+            matched.clear();
+            // Both indexes share the same span checks, deduplication and budget.
+            auto append = [&](const uint8_t* x, const uint8_t* codes) {
+                int i = 0;
+                for (; i < skip; i++)
+                    if (int(pair(x, i) / p.pinyin) != context[context.size() - skip + i])
+                        break;
+                if (i != skip)
+                    return true;
+                for (; i < n; i++) {
+                    int py = y[st + i], actual = pair(x, i) % p.pinyin;
+                    if (r.cfg.initials[py]
+                            ? (r.cfg.initials[actual] || !syllables[actual].starts_with(syllables[py]))
+                            : py != actual)
+                        break;
+                }
+                if (i < n)
+                    return true;
+                // Same spelling and reading at the same span contributes once.
+                if (std::any_of(matched.begin(), matched.end(),
+                                [&](auto p) { return std::equal(x, x + size_t(n) * stride, p); }))
+                    return true;
+                matched.push_back(x);
+                if (++hits > p.max_hits || mem.size() / d + n - skip > size_t(p.max_tokens))
+                    return false;
+                // Boundary B: skip committed tokens only after encoding the whole word.
+                for (i = skip; i < n; i++) {
+                    auto offset = mem.size();
+                    mem.resize(offset + d);
+                    float* z = mem.data() + offset;
+                    r.decode(codes + p.bytes * i, z);
+                    r.term_positions.apply(z, st + i + 1, p.term_width);
+                }
+                return true;
+            };
+            if (user) {
+                const auto& index = user->buckets[n].index[mode];
+                auto found = index.find(target);
+                if (found != index.end())
+                    for (auto item : found->second)
+                        if (!append(item->first.data(), item->second.data()))
+                            return mem;
+            }
             const size_t rows = b.order[mode].size() / b.row_bytes;
             auto row = [&](size_t i) { return b.pairs.data() + b.row(mode, i) * n * stride; };
             size_t lo = 0, hi = rows;
@@ -175,41 +320,12 @@ Floats TermMemory::recall(const Ids& context, const Ids& y) const {
                 else
                     hi = mid;
             }
-            matched.clear();
             for (size_t it = lo; it < rows; ++it) {
                 auto x = row(it);
                 if (key(mode, x, n) != target)
                     break;
-                int i = 0;
-                for (; i < skip; i++)
-                    if (int(pair(x, i) / p.pinyin) != context[context.size() - skip + i])
-                        break;
-                if (i != skip)
-                    continue;
-                for (; i < n; i++) {
-                    int py = y[st + i], actual = pair(x, i) % p.pinyin;
-                    if (r.cfg.initials[py]
-                            ? (r.cfg.initials[actual] || !syllables[actual].starts_with(syllables[py]))
-                            : py != actual)
-                        break;
-                }
-                if (i < n)
-                    continue;
-                // Same spelling and reading at the same span contributes once.
-                if (std::any_of(matched.begin(), matched.end(),
-                                [&](auto p) { return std::equal(x, x + size_t(n) * stride, p); }))
-                    continue;
-                matched.push_back(x);
-                if (++hits > p.max_hits || mem.size() / d + n - skip > size_t(p.max_tokens))
+                if (!append(x, b.codes.data() + p.bytes * b.row(mode, it) * n))
                     return mem;
-                // Boundary B: skip committed tokens only after encoding the whole word.
-                for (i = skip; i < n; i++) {
-                    auto offset = mem.size();
-                    mem.resize(offset + d);
-                    float* z = mem.data() + offset;
-                    r.decode(b.codes.data() + p.bytes * (b.row(mode, it) * n + i), z);
-                    r.term_positions.apply(z, st + i + 1, p.term_width);
-                }
             }
         }
     }
