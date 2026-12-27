@@ -120,13 +120,15 @@ The NDK strips the Android library at install time. Packaging checks its exports
 
 1. 在 [Actions](https://github.com/phono-project/phono-core/actions/workflows/build.yml) 选择 **Run workflow**，默认关闭 `prepare_release`。手动检查和 PR 都会在四个原生平台运行真实模型测试。Linux x86_64 还会交叉编译 Android ARM64，未包含设备测试。
 2. `verify` 检查五份指定版本的 SDK 文件名和各自的 SHA256。下载 `verified-sdks`，解开后可执行 `sha256sum -c SHA256SUMS`。普通检查到此结束。
-3. 准备发行时，在默认分支确认 `VERSION.txt` 正确且对应标签尚未使用，手动运行并勾选 `prepare_release`。本次完整检查通过后，只有 `draft` 任务获得写权限，使用本次测试的提交和已校验的五份压缩包及校验清单创建草稿。无需预先打标签。
-4. 核对草稿中的目标提交、版本、附件，编辑发行说明后手动点击 **Publish release**。推送标签和发布 Release 都不会再触发构建。
+3. **先发布再构建**。在独立的版本提交上打标签并推送，使用该标签发布 GitHub Release。发布事件会触发上述测试和校验，随后自动上传五份 SDK 和 `SHA256SUMS`。仅推送标签不会触发构建。
+4. **已有 Release 补传**。若旧标签尚未包含自动发布工作流，可在默认分支手动运行，填写 `release_tag`（例如 `v0.2.0`），关闭 `prepare_release`。构建使用标签指向的代码，上传不会覆盖同名附件。
+5. **可选草稿**。在默认分支勾选 `prepare_release` 并留空 `release_tag`，校验通过后创建带附件的草稿。标签须尚未创建或指向本次测试的提交。核对说明与附件后点击 **Publish release**。已附有 `SHA256SUMS` 的发行会跳过自动构建。
 
 1. Select **Run workflow** in [Actions](https://github.com/phono-project/phono-core/actions/workflows/build.yml). Leave `prepare_release` off for validation. Both PRs and manual runs test the pinned model on all four native platforms. Linux x86_64 also cross-compiles Android ARM64 without device testing.
 2. The `verify` job checks the five versioned archive names and SHA256 digests. Extract `verified-sdks` and run `sha256sum -c SHA256SUMS` to verify locally. Ordinary runs end here.
-3. To stage a release, check `VERSION.txt` and ensure the tag is unused. Run on the default branch with `prepare_release` enabled. Once that run passes, only `draft` gets write access. It creates a draft targeting the tested commit with the five verified archives and checksum list from the same run. No pre-created tag is needed.
-4. Review the commit, version and assets, edit the notes and select **Publish release** manually. Tag pushes and Release publication do not trigger another build.
+3. **Publish first**. Tag the dedicated version commit, push the tag and publish a GitHub Release for it. Publication triggers the checks above and uploads all five SDKs and `SHA256SUMS` after verification. Pushing a tag alone does not start a build.
+4. **Backfill a published Release**. For older tags without the publication workflow, run manually on the default branch with `release_tag` set (e.g. `v0.2.0`) and `prepare_release` off. The build uses the tagged code and leaves existing assets with the same names untouched.
+5. **Optional draft**. Run on the default branch with `prepare_release` enabled and `release_tag` empty. The tag must be unused or point to the tested commit. Review the draft notes and verified assets, then select **Publish release**. Publication skips the automatic build when `SHA256SUMS` is already attached.
 
 演示程序保留为源码示例，按[构建指南](zh-cn/build.md)本地编译，不随 Release 发布。
 
