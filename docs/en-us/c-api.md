@@ -41,6 +41,8 @@ phono_free(result_json);
 | `PHONO_CANCELLED` | Cancellation callback aborted generation and cursors were rolled back |
 | `PHONO_MODEL_ERROR` | Package load or model execution failure |
 | `PHONO_CONFIG_ERROR` | Invalid JSON configuration, request, or schema version |
+| `PHONO_STORAGE_ERROR` | Cannot open the user database, incompatible schema or failed transaction |
+| `PHONO_BUSY` | Encoding already in progress on this handle. Wait before starting another run or changing models |
 
 `phono_error_name` returns the stable symbolic name.
 
@@ -57,3 +59,18 @@ Engine/tokenizer policy and context/session policy are different JSON inputs; se
 - Context handles are borrowed from the manager and must not be freed.
 
 The complete declarations remain the authoritative function list in `interface/phono_api.h`. `cli_demo_capi` and `ime_demo_capi` are end-to-end C ABI examples; both display the selected segmentation route and invalid ranges.
+
+## User lexicons and dynamic retrieval
+
+One application instance owns a writable SQLite file. Sessions can share its in-memory index. Keep packaged read-only dictionaries separate and load them through the engine configuration.
+
+1. Open or create a database with `phono_lexicon_open`. Offline editing needs no model. A key consists of a UTF-8 surface and lowercase full syllables separated by single spaces. Convert apostrophes between syllables in legacy records to spaces before import.
+2. Submit a transaction with `phono_lexicon_apply`. SET assigns a positive frequency, ADD increments by a positive amount and REMOVE deletes a key. To rename or change a reading, remove the old key and insert the new one in the same batch. Frequency changes preserve codes.
+3. Call `phono_lexicon_bind_model` on a worker to share immutable model resources and restore cached entries. Changes to the encoding identity or maximum word length invalidate cached codes and retry unsupported entries. Binding the same engine again is a no-op when idle. Switching engines disables the old index. Attach sessions with `phono_session_set_lexicon`.
+4. Inserts are pending until the caller runs synchronous `phono_lexicon_encode_pending` on a worker. Try batches of 64. The loop picks up concurrent inserts. If there are pending rows at bind time, dynamic recall stays disabled until the queue drains. Later incremental encoding keeps the live index available. Removal affects subsequent recalls immediately. Discard stale in-flight results in the frontend. No history refill is needed.
+
+The progress callback borrows a snapshot before each batch and at completion. Edits may change `total = encoded + unsupported + pending`. Cancellation is polled before each word and before commit. Returning nonzero yields `PHONO_CANCELLED` and discards the unfinished batch. Committed work survives reopening. Callbacks run on the caller thread outside database and index locks and may query or edit entries. IDs are never reused, so a stale task cannot update a reinserted word. Cancel and join the worker before destroying handles.
+
+`phono_lexicon_info_json` reports the counts, encoding identity, running flag and index readiness. Page through `phono_lexicon_list_json` starting at after_id=0, advancing by the last returned id. Each entry includes id, surface, reading, frequency and state. `phono_lexicon_lookup_json` returns JSON null for a missing key and includes encoding_id and a codes byte array for encoded entries. Release all three results with `phono_free`. Unsupported entries remain available for rule-based suggestions.
+
+For independent storage, use `phono_dynamic_dict_create`, `upsert`, `remove` and `clear` with full-word codes and the matching encoder identity. Bind with `phono_session_set_dynamic_dict`. Both session setters replace any existing binding. Pass NULL to detach. Sessions retain the index even when its owner handle is destroyed. Serialize binding with generation on the same session. Index edits can overlap retrieval. Within each span dynamic matches precede static ones and duplicate entries count once.
